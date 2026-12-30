@@ -1,17 +1,14 @@
 """
-Appx / ClassX Super Extractor Bot v2.0 (Patched & Bug-Free)
-Features:
-- 100% Async Pyrogram + aiohttp (No ThreadPool/EventLoop crashes on Python 3.12)
-- Dual Auth: No-Auth Public Mode + Phone/Email Password Login + OTP Login + Direct JWT Token
-- Full Folder-Wise Recursive Tree (Supports both folder_wise_course=0 & 1 with auto-fallback)
-- Hardened AES-128-CBC Decryptor + Multi-Quality encrypted_links Resolver
-- YouTube Flag + Direct Stream + DRM MPD + Encrypted PDF (*key) Extractor
-- Exports 3 Clean Files: TG-Hub Bulk TXT, Folder-Wise JSON, Offline Dark HTML Viewer
-- Live Progress Bar (FloodWait-safe) + Health Server + Optional Render Auto-Ping
+Appx / ClassX Super Extractor Bot v2.1 (Zero-Pyromod, Python 3.14 Ready)
+Fixes:
+- Removed pyromod completely (fixes inline button infinite loading on Pyrogram 2.0.106 + Python 3.14)
+- Built-in native asyncio.Future input waiter (100% reliable)
+- Python 3.14 event-loop bootstrap BEFORE pyrogram import
+- Added direct commands /public and /login alongside inline buttons
+- Full Folder-Wise Recursive Tree, AES-128 Decryptor, Multi-Quality encrypted_links, TXT/JSON/HTML exports
 """
 
 import asyncio
-asyncio.set_event_loop(asyncio.new_event_loop())
 import base64
 import html
 import json
@@ -25,6 +22,10 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+# Python 3.12 / 3.14 + Pyrogram 2.0.106 event-loop safety (MUST be before pyrogram import)
+MAIN_LOOP = asyncio.new_event_loop()
+asyncio.set_event_loop(MAIN_LOOP)
+
 import aiohttp
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import unpad
@@ -37,11 +38,6 @@ from pyrogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from pyromod import listen  # noqa: F401 - patches Client.listen
-try:
-    from pyromod.exceptions import ListenerTimeout
-except ImportError:
-    from pyromod.exceptions.listener_timeout import ListenerTimeout
 
 import config
 
@@ -63,7 +59,7 @@ web_app = Flask(__name__)
 @web_app.route("/")
 @web_app.route("/health")
 def health_check():
-    return {"status": "ok", "service": "AppxSuperExtractor", "time": datetime.utcnow().isoformat()}, 200
+    return {"status": "ok", "service": "AppxSuperExtractor-v2.1", "time": datetime.utcnow().isoformat()}, 200
 
 
 def start_web_server():
@@ -86,13 +82,14 @@ async def self_ping_loop():
 
 
 # ============================================================
-# APPX HARDENED CRYPTO & HELPERS
+# APPX HARDENED CRYPTO & STATE
 # ============================================================
 APPX_AES_KEY = b"638udh3829162018"
 APPX_AES_IV = b"fedcba9876543210"
 
 ACTIVE_JOBS: Dict[int, asyncio.Task] = {}
 USER_SESSIONS: Dict[int, Dict[str, Any]] = {}
+PENDING_INPUTS: Dict[int, asyncio.Future] = {}
 
 
 def appx_decrypt(enc: Any) -> str:
@@ -315,7 +312,6 @@ def strip_auth(headers: Dict[str, str]) -> Dict[str, str]:
 # VIDEO / PDF / ENCRYPTED_LINKS EXTRACTION LOGIC
 # ============================================================
 def extract_best_encrypted_link(item: Dict[str, Any], api_base: str) -> str:
-    """Handles Appx encrypted_links array (picks highest quality 1080/720/480/360)."""
     enc_links = item.get("encrypted_links")
     if isinstance(enc_links, str):
         try:
@@ -491,12 +487,7 @@ class AppxCourseExtractor:
                 return res2
         return res
 
-    async def resolve_video_details(
-        self,
-        folder_path: str,
-        item: Dict[str, Any],
-        fw_flag: int,
-    ):
+    async def resolve_video_details(self, folder_path: str, item: Dict[str, Any], fw_flag: int):
         title = clean_title(item.get("Title") or item.get("title"), f"Video {item.get('id', '')}")
         video_id = item.get("id")
         yt_flag = item.get("ytFlag", 0)
@@ -657,7 +648,6 @@ def build_exports(base_file: str, app_name: str, course_name: str, folders: Dict
     created_files: List[Tuple[str, str]] = []
     safe_course = sanitize_filename(course_name, 70)
 
-    # 1. Clean TXT (TG Video Hub Bulk Box compatible: [Folder] 01 - Title | URL)
     txt_path = f"{base_file}.txt"
     with open(txt_path, "w", encoding="utf-8") as f:
         for folder_name, items in folders.items():
@@ -667,7 +657,6 @@ def build_exports(base_file: str, app_name: str, course_name: str, folders: Dict
                 f.write(f"{prefix} | {it['url']}\n")
     created_files.append((txt_path, f"{safe_course}.txt"))
 
-    # 2. Structured Folder-Wise JSON
     json_path = f"{base_file}.json"
     payload = {
         "app": app_name,
@@ -680,7 +669,6 @@ def build_exports(base_file: str, app_name: str, course_name: str, folders: Dict
         json.dump(payload, f, indent=2, ensure_ascii=False)
     created_files.append((json_path, f"{safe_course}.json"))
 
-    # 3. Standalone Dark-Mode Searchable HTML Viewer
     html_path = f"{base_file}.html"
     blocks = []
     for folder_name, items in folders.items():
@@ -759,14 +747,8 @@ function filterAll(){{
 
 
 # ============================================================
-# TELEGRAM BOT INIT (PYTHON 3.12 + PYROGRAM 2.0.106 SAFE LOOP)
+# TELEGRAM BOT (100% NATIVE PYROGRAM — ZERO PYROMOD)
 # ============================================================
-try:
-    MAIN_LOOP = asyncio.get_event_loop()
-except RuntimeError:
-    MAIN_LOOP = asyncio.new_event_loop()
-    asyncio.set_event_loop(MAIN_LOOP)
-
 bot = Client(
     "appx_super_bot",
     api_id=config.API_ID,
@@ -790,22 +772,37 @@ async def safe_edit(msg: Message, text: str, reply_markup=None):
         pass
 
 
+async def wait_for_text(user_id: int, timeout: int = 120) -> Optional[Message]:
+    loop = asyncio.get_running_loop()
+    old_fut = PENDING_INPUTS.pop(user_id, None)
+    if old_fut and not old_fut.done():
+        old_fut.cancel()
+    fut: asyncio.Future = loop.create_future()
+    PENDING_INPUTS[user_id] = fut
+    try:
+        return await asyncio.wait_for(fut, timeout=timeout)
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        if PENDING_INPUTS.get(user_id) is fut:
+            PENDING_INPUTS.pop(user_id, None)
+
+
 async def ask_user(chat_id: int, user_id: int, prompt_msg: Message, text: str, timeout: int = 120) -> Optional[str]:
     await safe_edit(prompt_msg, text)
-    try:
-        reply: Message = await bot.listen(chat_id=chat_id, filters=filters.user(user_id), timeout=timeout)
-        val = (reply.text or "").strip()
-        try:
-            await reply.delete()
-        except Exception:
-            pass
-        if val.lower() in ("/cancel", "cancel"):
-            await safe_edit(prompt_msg, "❌ Operation cancel kar diya gaya.")
-            return None
-        return val
-    except ListenerTimeout:
-        await safe_edit(prompt_msg, "⏱️ Timeout! Dubara /start bhejein.")
+    reply = await wait_for_text(user_id, timeout=timeout)
+    if reply is None:
+        await safe_edit(prompt_msg, "⏱️ Timeout! Dubara /start ya /public bhejein.")
         return None
+    val = (reply.text or "").strip()
+    try:
+        await reply.delete()
+    except Exception:
+        pass
+    if val.lower() in ("/cancel", "cancel"):
+        await safe_edit(prompt_msg, "❌ Operation cancel kar diya gaya.")
+        return None
+    return val
 
 
 @bot.on_message(filters.command(["start", "help"]) & filters.private)
@@ -825,19 +822,36 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**⚡ Appx / ClassX Super Extractor v2.0**\n"
+        "**⚡ Appx / ClassX Super Extractor v2.1**\n"
         f"Status: {auth_status}\n\n"
+        "• Direct Commands: `/public` (No-Auth) | `/login` (With Login)\n"
         "• Folder-wise clean extraction (Subject → Topic → Videos + PDFs)\n"
         "• Auto AES-128 Decryption + Best Quality `encrypted_links`\n"
-        "• 3 Output Formats: **TXT** (TG Hub ready), **JSON**, **Offline HTML**\n"
         "• Beech mein rokne ke liye `/cancel` bhejein.",
         reply_markup=kb,
     )
 
 
+@bot.on_message(filters.command(["public", "login"]) & filters.private)
+async def direct_cmd(client: Client, message: Message):
+    uid = message.from_user.id
+    if not is_authorized(uid):
+        await message.reply_text("🔒 Aap is bot ke authorized user nahi hain.")
+        return
+    if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
+        await message.reply_text("⚠️ Ek extraction pehle se chal raha hai! Rokne ke liye `/cancel` bhejein.")
+        return
+    with_auth = message.command[0].lower() == "login"
+    task = asyncio.create_task(run_appx_flow(message, uid, with_auth))
+    ACTIVE_JOBS[uid] = task
+
+
 @bot.on_message(filters.command(["cancel"]) & filters.private)
 async def cancel_cmd(client: Client, message: Message):
     uid = message.from_user.id
+    fut = PENDING_INPUTS.pop(uid, None)
+    if fut and not fut.done():
+        fut.cancel()
     task = ACTIVE_JOBS.pop(uid, None)
     if task and not task.done():
         task.cancel()
@@ -855,19 +869,35 @@ async def clear_auth_cb(client: Client, cq: CallbackQuery):
 
 @bot.on_callback_query(filters.regex("^appx_(public|auth)$"))
 async def appx_entry_cb(client: Client, cq: CallbackQuery):
-    uid = cq.from_user.id
-    if not is_authorized(uid):
-        await cq.answer("Unauthorized user!", show_alert=True)
-        return
+    try:
+        uid = cq.from_user.id
+        if not is_authorized(uid):
+            await cq.answer("Unauthorized user!", show_alert=True)
+            return
 
-    if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
-        await cq.answer("Ek extraction pehle se chal raha hai! Rokne ke liye /cancel bhejein.", show_alert=True)
-        return
+        if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
+            await cq.answer("Ek extraction pehle se chal raha hai! /cancel bhejein.", show_alert=True)
+            return
 
-    await cq.answer()
-    with_auth = cq.data == "appx_auth"
-    task = asyncio.create_task(run_appx_flow(cq.message, uid, with_auth))
-    ACTIVE_JOBS[uid] = task
+        await cq.answer("Starting...")
+        with_auth = cq.data == "appx_auth"
+        task = asyncio.create_task(run_appx_flow(cq.message, uid, with_auth))
+        ACTIVE_JOBS[uid] = task
+    except Exception as e:
+        logger.exception("Callback error:")
+        try:
+            await cq.answer(f"Error: {str(e)[:150]}", show_alert=True)
+        except Exception:
+            pass
+
+
+# Native text router for pending ask_user() prompts (replaces pyromod)
+@bot.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel", "public", "login"]), group=1)
+async def user_input_router(client: Client, message: Message):
+    uid = message.from_user.id
+    fut = PENDING_INPUTS.get(uid)
+    if fut and not fut.done():
+        fut.set_result(message)
 
 
 async def select_appx_api(chat_id: int, user_id: int, status_msg: Message) -> Optional[Tuple[str, str]]:
@@ -877,7 +907,7 @@ async def select_appx_api(chat_id: int, user_id: int, status_msg: Message) -> Op
         status_msg,
         "**Step 1/4 — Coaching App ka naam ya direct API URL bhejein**\n"
         "Examples:\n"
-        "• `Rojgar` ya `Parmar` ya `Kalam` (appxapis.json se search hoga)\n"
+        "• `Kalam`, `Parmar`, `Rojgar`, `Utkarsh`\n"
         "• Ya seedha URL: `https://xyzapi.classx.co.in`\n\n"
         "_(Cancel ke liye `/cancel` likhein)_",
     )
@@ -909,7 +939,7 @@ async def select_appx_api(chat_id: int, user_id: int, status_msg: Message) -> Op
     if not pick:
         return None
     if not pick.isdigit() or not (1 <= int(pick) <= len(matches)):
-        await safe_edit(status_msg, "❌ Galat index number. Dubara /start karein.")
+        await safe_edit(status_msg, "❌ Galat index number. Dubara /start ya /public bhejein.")
         return None
 
     chosen = matches[int(pick) - 1]
@@ -924,7 +954,6 @@ async def perform_appx_login(
     user_id: int,
     status_msg: Message,
 ) -> Tuple[str, str]:
-    """Supports Phone/Email*Password login, Phone OTP login, OR direct JWT Token*UserID."""
     creds = await ask_user(
         chat_id,
         user_id,
@@ -1032,7 +1061,7 @@ async def fetch_all_courses(
 
 async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
     chat_id = message.chat.id
-    status_msg = await message.reply_text("⏳ Appx Super Engine start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Super Engine start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
@@ -1068,7 +1097,7 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
                 await safe_edit(
                     status_msg,
                     f"❌ **{app_name}** (`{api}`) par koi course nahi mila.\n"
-                    "Agar ye private app hai to **With Login / Token** mode try karein.",
+                    "Agar ye private app hai to `/login` mode try karein.",
                 )
                 return
 
@@ -1078,7 +1107,8 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
                     for i, c in enumerate(courses, 1):
                         f.write(f"{i}. [ID:{c['id']}] {c['course_name']} (Rs.{c['price']})\n")
                 with open(list_txt_file, "rb") as f:
-                    await message.reply_document(
+                    await bot.send_document(
+                        chat_id,
                         document=f,
                         file_name=f"{sanitize_filename(app_name)}_courses.txt",
                         caption=f"📋 **{app_name}** — Total **{len(courses)}** courses mile.",
@@ -1115,7 +1145,7 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
                     f"**Filtered Courses ({len(courses)}):**\n\n{preview}\n\nAb index number bhejein:",
                 )
                 if not choice_str or not choice_str.isdigit():
-                    await safe_edit(status_msg, "❌ Valid index number bhejein. Dubara /start karein.")
+                    await safe_edit(status_msg, "❌ Valid index number bhejein. Dubara /public ya /login karein.")
                     return
 
             idx = int(choice_str)
@@ -1163,7 +1193,7 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
                     f"🔒 **0 links extracted** for `{batch_name}`.\n"
                     f"• Folders scanned: `{extractor.stats['folders']}`\n"
                     f"• Locked/Server-blocked items: `{extractor.stats['failed']}`\n\n"
-                    "Is app ne public bina-purchase access band kar rakha hai — **With Login / Token** mode mein enrolled account se try karein.",
+                    "Is app ne public bina-purchase access band kar rakha hai — `/login` mode mein enrolled account se try karein.",
                 )
                 return
 
@@ -1183,13 +1213,17 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
             await safe_edit(status_msg, "📤 Clean TXT, Folder-Wise JSON aur HTML Viewer bheja ja raha hai...")
             for file_path, send_name in created_files:
                 with open(file_path, "rb") as f:
-                    await message.reply_document(
+                    await bot.send_document(
+                        chat_id,
                         document=f,
                         file_name=send_name,
                         caption=summary_caption if send_name.endswith(".txt") else f"📦 `{send_name}`",
                     )
 
-            await status_msg.delete()
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
 
     except asyncio.CancelledError:
         await safe_edit(status_msg, "🛑 Extraction cancel ho gaya.")
@@ -1198,6 +1232,7 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool):
         await safe_edit(status_msg, f"❌ Error: `{str(e)[:400]}`")
     finally:
         ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
         for file_path, _ in created_files:
             try:
                 if os.path.exists(file_path):
@@ -1213,7 +1248,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Appx Super Bot online as @{me.username} (ID: {me.id})")
+    logger.info(f"Appx Super Bot v2.1 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
