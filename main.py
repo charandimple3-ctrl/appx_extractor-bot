@@ -2362,8 +2362,11 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                     f"📥 **`{fname}`** ({size_mb:.1f} MB) download ho rahi hai...\n"
                     "_(Scan hone ke baad file turant delete ho jayegi)_",
                 )
-                tmp_apk_path = f"tmp_{user_id}_{int(time.time())}_{sanitize_filename(fname, 40)}"
-                await bot.download_media(input_msg, file_name=tmp_apk_path)
+                dl_name = f"tmp_{user_id}_{int(time.time())}_{sanitize_filename(fname, 40)}"
+                tmp_apk_path = await bot.download_media(input_msg, file_name=dl_name)
+                if not tmp_apk_path or not os.path.exists(tmp_apk_path):
+                    await safe_edit(status_msg, "❌ APK download fail ho gaya. Dubara bhejein.")
+                    return
 
                 await safe_edit(
                     status_msg,
