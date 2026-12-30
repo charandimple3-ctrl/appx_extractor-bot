@@ -1,5 +1,5 @@
 """
-Universal Coaching Auto-Extractor Bot v3.2 (Live Telemetry + Self-Healing Engine + Fast HTTPS APK Bypass)
+Universal Coaching Auto-Extractor Bot v3.3 (Deep JNI .so Scanner + Zero-Junk X-Ray + Full Auto-Heal Cascade)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -74,7 +74,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAutoExtractor-v3.2",
+        "service": "UniversalAutoExtractor-v3.3",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -110,20 +110,52 @@ USER_SESSIONS: Dict[int, Dict[str, Any]] = {}
 PENDING_INPUTS: Dict[int, asyncio.Future] = {}
 
 IGNORED_SDK_DOMAINS = (
-    "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
-    "android.com", "w3.org", "xmlpull.org", "apache.org", "github.com",
-    "facebook.com", "fbcdn.net", "instagram.com", "twitter.com", "x.com",
-    "firebaseio.com", "firebaseapp.com", "crashlytics.com", "app-measurement.com",
-    "razorpay.com", "cashfree.com", "paytm.in", "paytm.com", "phonepe.com", "stripe.com",
+    # Google / Android / Ads / Analytics
+    "google.com", "googleapis.com", "googleapis.cn", "gstatic.com", "googleusercontent.com",
+    "googlesyndication.com", "googleadservices.com", "googletagmanager.com", "google-analytics.com",
+    "goo.gle", "g.co", "android.com", "play.google.com", "schemas.android.com",
+    "firebaseio.com", "firebaseapp.com", "firebase.google.com", "crashlytics.com",
+    "app-measurement.com", "doubleclick.net", "admob.com", "applovin.com", "unity3d.com",
+    "chromium.org", "webkit.org", "youtu.be", "youtube.com", "ytimg.com",
+    # Standards / Docs / Open-source / Placeholders
+    "w3.org", "xmlpull.org", "xml.org", "apache.org", "github.com", "github.io",
+    "githubusercontent.com", "gitlab.com", "sourceforge.net", "unicode.org",
+    "schemas.microsoft.com", "microsoft.com", "msdn.com", "oracle.com", "java.com",
+    "sun.com", "ietf.org", "oasis-open.org", "ns.adobe.com", "adobe.com", "purl.org",
+    "mozilla.org", "apple.com", "wikipedia.org", "creativecommons.org", "opensource.org",
+    "default.url", "example.com", "example.org", "example.net", "test.com", "invalid",
+    "localhost", "127.0.0.1", "0.0.0.0", "yourserver.com", "domain.com", "sample.com",
+    "json-schema.org", "openxmlformats.org", "dublincore.org", "xhtml.org", "jcp.org",
+    # Payment Gateways (Indian & Global)
+    "easebuzz.in", "razorpay.com", "cashfree.com", "paytm.in", "paytm.com", "phonepe.com",
+    "stripe.com", "payu.in", "payumoney.com", "ccavenue.com", "billdesk.com", "juspay.in",
+    "instamojo.com", "npci.org.in", "bharatpe.com", "sabpaisa.in", "zaakpay.com",
+    # Social / Messaging / Video SDKs
+    "facebook.com", "fb.com", "fbcdn.net", "instagram.com", "twitter.com", "x.com",
+    "linkedin.com", "whatsapp.com", "t.me", "telegram.org", "vimeo.com", "zoom.us",
+    "agora.io", "agora.io", "jitsi.org", "daily.co", "twilio.com", "100ms.live",
+    "vdocipher.com", "mux.com", "jwplayer.com", "jwplatform.com", "brightcove.com",
+    # Telemetry / Push / Support / Auth SDKs
     "sentry.io", "appsflyer.com", "branch.io", "onesignal.com", "clevertap.com",
-    "moengage.com", "mixpanel.com", "amplitude.com", "adjust.com", "doubleclick.net",
-    "youtube.com", "youtu.be", "vimeo.com", "zoom.us", "whatsapp.com", "t.me",
-    "telegram.org", "cloudflare.com", "digicert.com", "letsencrypt.org", "verisign.com",
-    "amazonaws.com", "cloudfront.net", "localhost", "127.0.0.1", "example.com",
-    "play.google.com", "schemas.android.com", "ns.adobe.com", "purl.org",
-    "truecaller.com", "msg91.com", "twilio.com", "sendgrid.net", "freshchat.com",
-    "zendesk.com", "intercom.io", "bugsnag.com", "datadoghq.com", "newrelic.com",
-    "lottiefiles.com", "fonts.gstatic.com", "linkedin.com",
+    "moengage.com", "mixpanel.com", "amplitude.com", "adjust.com", "webengage.com",
+    "truecaller.com", "msg91.com", "sendgrid.net", "freshchat.com", "freshdesk.com",
+    "zendesk.com", "intercom.io", "tawk.to", "crisp.chat", "bugsnag.com", "datadoghq.com",
+    "newrelic.com", "instabug.com", "uxcam.com", "smartlook.com", "amplitude.com",
+    # Certs / Generic Infra / Fonts
+    "cloudflare.com", "digicert.com", "letsencrypt.org", "verisign.com", "sectigo.com",
+    "globalsign.com", "entrust.net", "thawte.com", "geotrust.com", "godaddy.com",
+    "amazonaws.com", "cloudfront.net", "lottiefiles.com", "fonts.gstatic.com",
+    "gravatar.com", "fontawesome.com", "jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com",
+)
+
+IGNORED_NATIVE_LIBS = (
+    "libflutter.so", "libffmpeg", "libavcodec", "libavformat", "libavutil", "libswscale",
+    "libv8", "libjsc", "libhermes", "libreactnative", "libfbjni", "libyoga", "libfolly",
+    "libpdfium", "libmupdf", "librealm", "libsqlcipher", "libsqlite", "libopencv",
+    "libwebrtc", "libzoom", "libagora", "libjingle", "libcrypto", "libssl", "libc++_shared",
+    "libimagepipeline", "libgifimage", "libwebp", "libexo", "libcronet", "libconscrypt",
+    "libmmkv", "libtink", "libandroidx", "libdatastore", "libbarhopper", "libmlkit",
+    "libcrashlytics", "libbugsnag", "libsentry", "libglog", "libjsi", "libturbomodule",
 )
 
 
@@ -366,7 +398,7 @@ ORGCODE_JSON_RE = re.compile(rb'(?:orgCode|org_code|orgcode)["\'\s:=]{1,6}([a-zA
 STORE_HOST_RE = re.compile(rb"https?://([a-zA-Z0-9]{3,15})\.courses\.store", re.IGNORECASE)
 AUTH_KEY_RE = re.compile(rb'(?:Auth-Key|auth_key|AUTH_KEY)["\'\s:=]{1,8}([a-zA-Z0-9_@.-]{4,40})')
 CLIENT_SVC_RE = re.compile(rb'(?:Client-Service|client_service|CLIENT_SERVICE)["\'\s:=]{1,8}([a-zA-Z0-9_.-]{3,32})')
-ENDPOINT_PATH_RE = re.compile(rb'/(?:get|post)/[a-zA-Z0-9_]{4,55}')
+ENDPOINT_PATH_RE = re.compile(rb'/(?:get|post|api/v\d+|api|v1|v2|v3)/[a-zA-Z0-9_/-]{4,60}')
 AES_KEY_HINT_RE = re.compile(
     rb'(?:aes[_-]?key|secret[_-]?key|decrypt[_-]?key|enc[_-]?key|cipher[_-]?key|APPX_KEY)["\'\s:=]{1,8}([A-Za-z0-9@#$_!%^&*.-]{16}|[A-Za-z0-9@#$_!%^&*.-]{32})',
     re.IGNORECASE,
@@ -531,10 +563,14 @@ def _stream_scan_zip_member(zf: zipfile.ZipFile, member_name: str, state: Dict[s
         logger.debug(f"Zip member skip {member_name}: {e}")
 
 
-def inspect_apk_file_sync(apk_path: str) -> Dict[str, Any]:
+def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
     """
     Synchronously scans an .apk, .xapk, or .apks file in streaming chunks (low RAM, thread-safe).
-    Returns discovered origins, org_codes, platform signals, and package hints.
+    v3.3 Upgrades:
+    - Deep-scans custom JNI native `.so` libraries (where modern apps hide BASE_URL & AES keys)
+    - Scans extensionless small `assets/` & `res/values` files
+    - Detects APK packers/protectors (Pairip, AppSealing, Jiagu, DexProtector, RemoteConfig)
+    - Boosts domains matching `app_hint` (+200) and filters 130+ junk SDK/payment/schema domains
     """
     state: Dict[str, Any] = {
         "origins": set(),
@@ -544,31 +580,55 @@ def inspect_apk_file_sync(apk_path: str) -> Dict[str, Any]:
         "framework": "Native Android",
         "files_scanned": 0,
         "inner_apks": [],
+        "protections": set(),
+        "custom_so_libs": [],
     }
+
+    def _is_known_3p_so(base_so: str) -> bool:
+        bl = base_so.lower()
+        return any(bl.startswith(p) or bl == p for p in IGNORED_NATIVE_LIBS)
 
     def scan_zip_obj(zf: zipfile.ZipFile, depth: int = 0):
         names = zf.namelist()
-        if any("libflutter.so" in n or "libapp.so" in n for n in names):
+        names_lower = [n.lower() for n in names]
+
+        if any("libflutter.so" in n or "libapp.so" in n for n in names_lower):
             state["framework"] = "Flutter"
-        elif any("index.android.bundle" in n or "libreactnative" in n for n in names):
+        elif any("index.android.bundle" in n or "libreactnative" in n for n in names_lower):
             state["framework"] = "React Native"
+
+        # Detect APK packers / runtime protectors
+        for nl in names_lower:
+            if "pairip" in nl:
+                state["protections"].add("Google Play Pairip")
+            elif "appsealing" in nl or "libcovault" in nl:
+                state["protections"].add("AppSealing")
+            elif "libjiagu" in nl or "libsecexe" in nl or "libbangcle" in nl:
+                state["protections"].add("Native Packer")
+            elif "dexprotector" in nl or "libdp" in nl:
+                state["protections"].add("DexProtector")
 
         # Handle XAPK / APKS bundle containing nested .apk files
         if depth == 0:
             nested_apks = [n for n in names if n.lower().endswith(".apk")]
             if nested_apks:
-                # Prioritize base.apk and largest apks
-                nested_apks.sort(key=lambda n: (0 if "base" in n.lower() else 1, -zf.getinfo(n).file_size))
-                for inner in nested_apks[:4]:
+                # Prioritize base.apk and arm64 config apk (so native .so libs are scanned too!)
+                nested_apks.sort(
+                    key=lambda n: (
+                        0 if "base" in n.lower() else (1 if "arm64" in n.lower() or "armeabi" in n.lower() else 2),
+                        -zf.getinfo(n).file_size,
+                    )
+                )
+                for inner in nested_apks[:5]:
                     state["inner_apks"].append(inner)
                     tmp_inner = f"{apk_path}_{os.path.basename(inner)}"
                     try:
-                        with zf.open(inner) as src, open(tmp_inner, "wb") as dst:
+                        with zf.open(inner) as src_fp, open(tmp_inner, "wb") as dst_fp:
                             while True:
-                                b = src.read(1024 * 1024)
+                                b = src_fp.read(1024 * 1024)
                                 if not b:
                                     break
-                                dst.write(b)
+                                dst_fp.write(b)
                         with zipfile.ZipFile(tmp_inner, "r") as izf:
                             scan_zip_obj(izf, depth=1)
                     except Exception as e:
@@ -581,7 +641,10 @@ def inspect_apk_file_sync(apk_path: str) -> Dict[str, Any]:
                                 pass
                 return
 
-        # Prioritize high-signal files inside APK
+        # Choose one ABI for native .so scanning so we don't scan duplicates across 4 ABIs
+        has_arm64 = any(n.lower().startswith("lib/arm64-v8a/") for n in names)
+        preferred_abi = "lib/arm64-v8a/" if has_arm64 else "lib/armeabi-v7a/"
+
         priority_targets = []
         for n in names:
             nl = n.lower()
@@ -592,42 +655,66 @@ def inspect_apk_file_sync(apk_path: str) -> Dict[str, Any]:
                 priority_targets.append((0, n, True))
             elif nl.startswith("classes") and nl.endswith(".dex"):
                 priority_targets.append((1, n, True))
-            elif nl.startswith("assets/") and nl.endswith((".json", ".js", ".bundle", ".txt", ".xml", ".properties", ".env", ".yaml")):
-                priority_targets.append((1, n, True))
-            elif nl.endswith("libapp.so"):
+            elif nl.startswith("assets/"):
+                if nl.endswith((".json", ".js", ".bundle", ".txt", ".xml", ".properties", ".env", ".yaml", ".cfg", ".conf")):
+                    priority_targets.append((1, n, True))
+                elif info.file_size <= 4 * 1024 * 1024 and not nl.endswith((".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf", ".mp3", ".mp4", ".ogg", ".wav", ".gif", ".svg", ".pdf")):
+                    priority_targets.append((2, n, False))
+            elif nl.endswith("libapp.so") and (preferred_abi in nl or not has_arm64):
                 priority_targets.append((2, n, False))
-            elif nl.startswith("res/xml/") or nl.startswith("res/raw/"):
+            elif nl.startswith(preferred_abi) and nl.endswith(".so"):
+                base_so = os.path.basename(nl)
+                if not _is_known_3p_so(base_so) and info.file_size <= 15 * 1024 * 1024:
+                    state["custom_so_libs"].append(base_so)
+                    priority_targets.append((2, n, True if info.file_size <= 2 * 1024 * 1024 else False))
+            elif nl.startswith(("res/xml/", "res/raw/")) and info.file_size <= 3 * 1024 * 1024:
                 priority_targets.append((2, n, False))
 
         priority_targets.sort(key=lambda x: x[0])
-        for _, member, deep in priority_targets[:25]:
+        for _, member, deep in priority_targets[:40]:
             state["files_scanned"] += 1
             _stream_scan_zip_member(zf, member, state, deep_decode=deep)
 
     with zipfile.ZipFile(apk_path, "r") as zf:
         scan_zip_obj(zf, depth=0)
 
-    # Rank discovered API origins
+    # Check if Firebase Remote Config is used (often hides dynamic API URLs)
+    if any("remoteconfig" in e.lower() for e in state.get("endpoints", set())):
+        state["protections"].add("Firebase RemoteConfig")
+
+    # Build normalized hint tokens from app name / package id (e.g. "com.kalam" -> ["kalam"])
+    hint_tokens = [
+        t for t in re.split(r"[^a-z0-9]+", (app_hint or "").lower())
+        if len(t) >= 3 and t not in ("com", "org", "net", "app", "apk", "edu", "academy", "classes", "coaching", "live", "pro", "android", "in")
+    ]
+
     def score_origin(orig: str) -> int:
         ol = orig.lower()
         sc = 0
         if any(k in ol for k in ("api.classx.co.in", "api.akamai.net.in", "api.appx.co.in", "api.teachx.in")):
-            sc += 150
+            sc += 250
         elif any(k in ol for k in ("classx.co.in", "akamai.net.in", "appx.co.in", "teachx.in")):
-            sc += 120
+            sc += 200
         if "classplusapp.com" in ol:
-            sc += 100
+            sc += 180
+        if hint_tokens and any(ht in ol for ht in hint_tokens):
+            sc += 175
         if orig in state["api_hits"]:
-            sc += 40
-        if "api." in ol or "api-" in ol or "api." in ol or "backend" in ol:
+            sc += 50
+        if "api." in ol or "api-" in ol or "backend" in ol or "server" in ol or "app." in ol:
             sc += 35
         if any(k in ol for k in ("cdn.", "static.", "media.", "img.", "images.", "assets.", "storage.")):
             sc -= 40
         return sc
 
-    ranked_origins = sorted(state["origins"], key=score_origin, reverse=True)
+    # Double-filter origins with updated IGNORED_SDK_DOMAINS
+    clean_origins = [
+        o for o in state["origins"]
+        if not _is_ignored_host(urllib.parse.urlparse(o).hostname or "")
+    ]
+    ranked_origins = sorted(clean_origins, key=score_origin, reverse=True)
     return {
-        "origins": ranked_origins[:20],
+        "origins": ranked_origins[:25],
         "org_codes": sorted(state["org_codes"])[:15],
         "signals": dict(state["signals"]),
         "framework": state["framework"],
@@ -636,7 +723,9 @@ def inspect_apk_file_sync(apk_path: str) -> Dict[str, Any]:
         "client_services": sorted(state.get("client_services", set()))[:10],
         "aes_keys": sorted(state.get("aes_keys", set()))[:10],
         "aes_ivs": sorted(state.get("aes_ivs", set()))[:10],
-        "endpoints": sorted(state.get("endpoints", set()))[:60],
+        "endpoints": sorted(state.get("endpoints", set()))[:80],
+        "protections": sorted(state["protections"]),
+        "custom_so_libs": sorted(set(state["custom_so_libs"]))[:12],
     }
 
 
@@ -737,6 +826,8 @@ async def probe_and_verify_discovery(
         "aes_keys": scan.get("aes_keys", []),
         "aes_ivs": scan.get("aes_ivs", []),
         "endpoints": scan.get("endpoints", []),
+        "protections": scan.get("protections", []),
+        "custom_so_libs": scan.get("custom_so_libs", []),
     }
 
     # 1. Probe Appx / ClassX candidates first (any origin that responds to Appx endpoints with valid JSON)
@@ -2088,21 +2179,14 @@ async def try_download_from_playstore_or_link(
             log=f"Play Store package: {pkg}",
             force=True,
         )
-        for mirror_url in (
-            f"https://d.apkpure.net/b/APK/{pkg}?version=latest",
-            f"https://d.apkpure.net/b/XAPK/{pkg}?version=latest",
-        ):
-            ok, _ = await download_http_apk_with_progress(session, mirror_url, dest_path, tracker)
-            if ok:
-                return dest_path, None, pkg.split(".")[-1].title()
-
+        # Always fetch Play Store metadata (real App Title + Developer Website) for Auto-Heal fallback
         dev_site = None
         app_title = pkg.split(".")[-1].title()
         try:
             async with session.get(
                 f"https://play.google.com/store/apps/details?id={pkg}&hl=en",
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0"},
-                timeout=aiohttp.ClientTimeout(total=12),
+                timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 body = await resp.text(errors="ignore")
                 tm = re.search(r"<title>([^<]+?)\s*-\s*Apps on Google Play</title>", body)
@@ -2115,6 +2199,15 @@ async def try_download_from_playstore_or_link(
                         break
         except Exception:
             pass
+
+        for mirror_url in (
+            f"https://d.apkpure.net/b/APK/{pkg}?version=latest",
+            f"https://d.apkpure.net/b/XAPK/{pkg}?version=latest",
+        ):
+            ok, _ = await download_http_apk_with_progress(session, mirror_url, dest_path, tracker)
+            if ok:
+                return dest_path, dev_site, app_title
+
         return None, dev_site, app_title
 
     return None, None, ""
@@ -2248,7 +2341,7 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**🤖 Universal Coaching Auto-Extractor v3.2 (Self-Healing)**\n"
+        "**🤖 Universal Coaching Auto-Extractor v3.3 (Deep X-Ray)**\n"
         f"Status: {auth_status}\n\n"
         "🔥 **Zero-Hassle Mode:** Seedha **Play Store Link** (Sabse Fast!), **Direct APK / Drive Link**, ya **`.apk` file** yahan bhej dein — "
         "bot live progress + auto-heal ke saath API URL / OrgCode nikal kar aapke Phone + OTP se login karega!\n\n"
@@ -2773,8 +2866,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.2** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.2")
+    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.3** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.3")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -2786,7 +2879,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v3.2 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v3.3 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -2829,7 +2922,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         log=f"Downloaded via {dl_note}",
                         force=True,
                     )
-                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path)
+                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path, clean_guess)
 
                     try:
                         os.remove(tmp_apk_path)
@@ -2845,6 +2938,18 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         force=True,
                     )
                     detected = await probe_and_verify_discovery(session, scan, fallback_name=clean_guess)
+                    if not detected.get("verified") and clean_guess:
+                        apk_xray = dict(detected)
+                        await tracker.update(
+                            stage="[Auto-Heal] Checking Appx/ClassX Cloud Mirrors",
+                            detail=f"🔎 APK scan custom/packed aaya -> probing cloud servers for **`{clean_guess}`**...",
+                            pct=92.0,
+                            log=f"Auto-Heal: probing cloud APIs for '{clean_guess}'",
+                            is_heal=True,
+                            force=True,
+                        )
+                        name_det = await auto_resolve_by_app_name(session, clean_guess, tracker)
+                        detected = name_det if name_det.get("verified") else apk_xray
                 else:
                     # SELF-HEAL! Telegram MTProto stalled on Render 0.1 CPU (pyaes) -> Auto-recover via Name Probe!
                     await tracker.update(
@@ -2883,7 +2988,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         log="Fast HTTPS APK download complete",
                         force=True,
                     )
-                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path)
+                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path, title_hint or raw_text)
                     try:
                         os.remove(tmp_apk_path)
                     except OSError:
@@ -2897,6 +3002,40 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         force=True,
                     )
                     detected = await probe_and_verify_discovery(session, scan, fallback_name=title_hint or "AutoApp")
+                    # v3.3 Auto-Heal Cascade: if APK is packed or custom, try Developer Website + Live Name Probe too!
+                    if not detected.get("verified"):
+                        apk_xray = dict(detected)
+                        if dev_site:
+                            await tracker.update(
+                                stage="[Auto-Heal] Sniffing Developer Website",
+                                detail=f"🌐 APK mein direct Appx/CP nahi mila -> checking `{dev_site[:55]}`...",
+                                pct=90.0,
+                                log=f"Auto-Heal: sniffing dev site {dev_site[:35]}",
+                                is_heal=True,
+                                force=True,
+                            )
+                            web_scan = await sniff_website_for_api(session, dev_site)
+                            for wo in web_scan.get("origins", []):
+                                if wo not in apk_xray["candidates"]:
+                                    apk_xray["candidates"].append(wo)
+                            web_det = await probe_and_verify_discovery(session, web_scan, fallback_name=title_hint or "AutoApp")
+                            if web_det.get("verified"):
+                                detected = web_det
+                        if not detected.get("verified") and title_hint:
+                            await tracker.update(
+                                stage="[Auto-Heal] Checking Appx/ClassX Cloud Mirrors",
+                                detail=f"🔎 Probing live Appx/Classplus servers for **`{title_hint}`**...",
+                                pct=94.0,
+                                log=f"Auto-Heal: name probe for '{title_hint}'",
+                                is_heal=True,
+                                force=True,
+                            )
+                            name_det = await auto_resolve_by_app_name(session, title_hint, tracker)
+                            if name_det.get("verified"):
+                                detected = name_det
+                            else:
+                                # Preserve rich APK X-Ray data for diagnostic report
+                                detected = apk_xray
                 else:
                     target_site = dev_site or raw_text
                     await tracker.update(
@@ -2955,17 +3094,26 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         return
 
             if not detected.get("verified"):
-                cands_txt = "\n".join(f"• `{u}`" for u in detected.get("candidates", [])[:8]) or "• Koi public API domain nahi mila"
+                real_cands = detected.get("candidates", [])[:12]
+                cands_txt = "\n".join(f"• `{u}`" for u in real_cands[:10]) or "• Koi plain API domain nahi mila (URL native/encrypted ho sakta hai)"
                 sigs = detected.get("signals", {})
-                sig_str = ", ".join(f"{k}:{v}" for k, v in sigs.items() if v > 0) or "Custom/Unknown"
+                sig_str = ", ".join(f"{k}:{v}" for k, v in sigs.items() if v > 0) or "Custom Backend"
+                prots = ", ".join(detected.get("protections", [])) or "None / Custom Obfuscation"
+                so_libs = ", ".join(detected.get("custom_so_libs", [])[:6]) or "None"
+                eps = detected.get("endpoints", [])[:10]
+                ep_txt = "\n".join(f"• `{e}`" for e in eps[:6])
+
+                extra_sec = f"\n\n**API Routes Found:**\n{ep_txt}" if ep_txt else ""
                 await safe_edit(
                     status_msg,
-                    f"⚠️ **Custom / Non-Standard Backend Detected**\n"
-                    f"• Framework: `{detected.get('framework')}`\n"
-                    f"• Signals: `{sig_str}`\n\n"
-                    f"**APK/Site se mile hue domains:**\n{cands_txt}\n\n"
-                    "Ye app standard Appx ya Classplus API par nahi chal rahi (ya backend custom/encrypted hai).\n"
-                    "Agar upar wale domains mein se koi Appx API hai to copy karke `/login` mein paste karein.",
+                    f"🔬 **Deep APK X-Ray Report (`{detected.get('app_name', 'App')}`)**\n"
+                    f"• **Framework:** `{detected.get('framework')}`\n"
+                    f"• **Backend Type:** `{sig_str}` (Not standard Appx / Classplus)\n"
+                    f"• **Protection/Packer:** `{prots}`\n"
+                    f"• **Custom Native `.so`:** `{so_libs}`\n\n"
+                    f"**Clean App Domains (Junk Filtered):**\n{cands_txt}{extra_sec}\n\n"
+                    "💡 **Iska Matlab:** Ye app Appx/Classplus ke bajaye apne **custom backend** par chal rahi hai (ya API native-encrypted hai).\n"
+                    "Agar upar koi Appx API dikhe to `/login` mein paste karein, warna is X-Ray report ka screenshot bhej dein taaki is app ke liye dedicated module add kiya ja sake!",
                 )
                 return
 
@@ -3587,7 +3735,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.2 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.3 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -3616,7 +3764,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Universal Auto-Extractor Bot v3.2 online as @{me.username} (ID: {me.id})")
+    logger.info(f"Universal Auto-Extractor Bot v3.3 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
