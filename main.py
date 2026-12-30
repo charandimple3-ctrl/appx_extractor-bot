@@ -1,5 +1,5 @@
 """
-Universal Coaching Auto-Extractor Bot v3.3 (Deep JNI .so Scanner + Zero-Junk X-Ray + Full Auto-Heal Cascade)
+Universal Coaching Auto-Extractor Bot v3.4 (Bare-Host + network_security_config + Vendor/Route X-Ray + Header Fix)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -74,7 +74,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAutoExtractor-v3.3",
+        "service": "UniversalAutoExtractor-v3.4",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -398,7 +398,13 @@ ORGCODE_JSON_RE = re.compile(rb'(?:orgCode|org_code|orgcode)["\'\s:=]{1,6}([a-zA
 STORE_HOST_RE = re.compile(rb"https?://([a-zA-Z0-9]{3,15})\.courses\.store", re.IGNORECASE)
 AUTH_KEY_RE = re.compile(rb'(?:Auth-Key|auth_key|AUTH_KEY)["\'\s:=]{1,8}([a-zA-Z0-9_@.-]{4,40})')
 CLIENT_SVC_RE = re.compile(rb'(?:Client-Service|client_service|CLIENT_SERVICE)["\'\s:=]{1,8}([a-zA-Z0-9_.-]{3,32})')
-ENDPOINT_PATH_RE = re.compile(rb'/(?:get|post|api/v\d+|api|v1|v2|v3)/[a-zA-Z0-9_/-]{4,60}')
+ENDPOINT_PATH_RE = re.compile(rb'(?:/?(?:get|post|api/v\d+|api|v1|v2|v3|data_model|course|courses|batch|batches|user|users|auth)/[a-zA-Z0-9_/-]{3,65})')
+BARE_HOST_ASCII_RE = re.compile(
+    rb'(?<![a-zA-Z0-9_.-])([a-zA-Z0-9-]{2,40}(?:\.[a-zA-Z0-9-]{2,30}){1,3}\.(?:in|com|org|net|co\.in|edu\.in|ac\.in|io|app|live|store|online|tech|xyz|cloud))(?![a-zA-Z0-9_.-])'
+)
+BARE_HOST_UTF16_RE = re.compile(
+    rb'(?:[a-zA-Z0-9-]\x00){2,35}\.\x00(?:[a-zA-Z0-9.-]\x00){2,40}\.\x00(?:i\x00n\x00|c\x00o\x00m\x00|o\x00r\x00g\x00|n\x00e\x00t\x00|i\x00o\x00)'
+)
 AES_KEY_HINT_RE = re.compile(
     rb'(?:aes[_-]?key|secret[_-]?key|decrypt[_-]?key|enc[_-]?key|cipher[_-]?key|APPX_KEY)["\'\s:=]{1,8}([A-Za-z0-9@#$_!%^&*.-]{16}|[A-Za-z0-9@#$_!%^&*.-]{32})',
     re.IGNORECASE,
@@ -484,11 +490,50 @@ def _scan_bytes_chunk(chunk: bytes, state: Dict[str, Any], deep_decode: bool = F
         if 3 <= len(code) <= 10 and code.isalnum() and code not in ("null", "true", "false", "string", "code", "orgcode"):
             state["org_codes"].add(code)
 
-    # 4. Framework signature hints + Custom Headers + Endpoints + Custom AES Keys
+    # 3B. Bare hostnames WITHOUT https:// (catches BuildConfig, strings.xml & network_security_config.xml!)
+    for m in BARE_HOST_ASCII_RE.findall(chunk):
+        h = m.decode("ascii", "ignore").lower().strip(".")
+        if not h or h.startswith(("com.", "org.", "net.", "io.", "in.", "android.", "java.", "javax.", "kotlin.", "androidx.")):
+            continue
+        if h.endswith((".png", ".jpg", ".xml", ".json", ".class", ".java", ".kt", ".so", ".dex", ".ttf", ".mp4", ".pdf")):
+            continue
+        if _is_ignored_host(h):
+            continue
+        # Only accept plausible hostnames (exclude obvious package/class names)
+        if any(k in h for k in ("api", "app", "lms", "edu", "class", "course", "portal", "web", "live", "exam", "test", "learn", "study", "cdn", "stream", "video", "server", "backend", "admin", "student", "coach", "academy", "kalam", "classx", "appx", "akamai", "teachx", "videocrypt", "appsquadz", "graphy", "spayee", "edugorilla", "teachmint")):
+            state["origins"].add(f"https://{h}")
+            state.setdefault("bare_hosts", set()).add(h)
+
+    for m in BARE_HOST_UTF16_RE.findall(chunk):
+        try:
+            h = m.decode("utf-16le", "ignore").lower().strip(".")
+            if not h or h.startswith(("com.", "org.", "net.", "io.", "in.", "android.", "java.", "androidx.")):
+                continue
+            if not _is_ignored_host(h):
+                state["origins"].add(f"https://{h}")
+                state.setdefault("bare_hosts", set()).add(h)
+        except Exception:
+            pass
+
+    # 4. Framework & Indian EdTech Vendor Signatures + Custom Headers + Endpoints + Custom AES Keys
     if b"Client-Service" in chunk or b"appxapi" in chunk or b"folder_contentsv2" in chunk or b"courselistnewv2" in chunk:
         state["signals"]["appx"] += 5
     if b"co.classplus" in chunk or b"x-access-token" in chunk or b"classplusapp" in chunk:
         state["signals"]["classplus"] += 5
+    if b"appsquadz" in chunk or b"AppSquadz" in chunk or b"data_model/courses" in chunk:
+        state["signals"]["appsquadz"] += 5
+    if b"videocrypt" in chunk or b"VideoCrypt" in chunk or b"vdc_id" in chunk:
+        state["signals"]["videocrypt"] += 5
+    if b"edugorilla" in chunk or b"EduGorilla" in chunk:
+        state["signals"]["edugorilla"] += 5
+    if b"teachmint" in chunk or b"Teachmint" in chunk:
+        state["signals"]["teachmint"] += 5
+    if b"spayee" in chunk or b"graphy" in chunk:
+        state["signals"]["graphy"] += 3
+    if b"vdocipher" in chunk or b"VdoCipher" in chunk:
+        state["signals"]["vdocipher_drm"] += 4
+    if b"widevine" in chunk or b"drm_license" in chunk or b"license_url" in chunk:
+        state["signals"]["drm_protected"] += 3
 
     for m in AUTH_KEY_RE.findall(chunk):
         val = m.decode("ascii", "ignore").strip()
@@ -502,7 +547,10 @@ def _scan_bytes_chunk(chunk: bytes, state: Dict[str, Any], deep_decode: bool = F
 
     for m in ENDPOINT_PATH_RE.findall(chunk):
         ep = m.decode("ascii", "ignore").strip()
-        if ep and len(ep) >= 7:
+        epl = ep.lower()
+        if len(ep) >= 7 and not any(bad in epl for bad in (".class", ".java", ".png", ".xml", "google", "android/", "firebase", "okhttp", "retrofit", "androidx")):
+            if not ep.startswith("/"):
+                ep = "/" + ep
             state.setdefault("endpoints", set()).add(ep)
 
     for m in AES_KEY_HINT_RE.findall(chunk):
@@ -726,6 +774,7 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
         "endpoints": sorted(state.get("endpoints", set()))[:80],
         "protections": sorted(state["protections"]),
         "custom_so_libs": sorted(set(state["custom_so_libs"]))[:12],
+        "bare_hosts": sorted(state.get("bare_hosts", set()))[:25],
     }
 
 
@@ -819,7 +868,7 @@ async def probe_and_verify_discovery(
         "api": "",
         "org_code": "",
         "org_id": "",
-        "candidates": scan.get("origins", [])[:8],
+        "candidates": scan.get("origins", [])[:25],
         "signals": scan.get("signals", {}),
         "framework": scan.get("framework", "Unknown"),
         "custom_headers": custom_headers,
@@ -828,6 +877,7 @@ async def probe_and_verify_discovery(
         "endpoints": scan.get("endpoints", []),
         "protections": scan.get("protections", []),
         "custom_so_libs": scan.get("custom_so_libs", []),
+        "bare_hosts": scan.get("bare_hosts", []),
     }
 
     # 1. Probe Appx / ClassX candidates first (any origin that responds to Appx endpoints with valid JSON)
@@ -854,10 +904,12 @@ async def probe_and_verify_discovery(
     hdr_and = make_headers(mode="android", extra_headers=custom_headers)
     hdr_web = make_headers(mode="web", extra_headers=custom_headers)
 
-    async def test_appx_origin(origin: str) -> Optional[str]:
+    async def test_appx_origin(origin: str) -> Optional[Tuple[int, str]]:
+        """Returns (quality_score, origin) only if the server genuinely behaves like a live Appx API."""
+        best_score = 0
         for path, hdr in (
-            ("/get/get_all_exams", hdr_and),
             ("/get/courselistnewv2?start=-1", hdr_and),
+            ("/get/get_all_exams", hdr_and),
             ("/get/courselist?start=-1", hdr_web),
         ):
             try:
@@ -867,31 +919,42 @@ async def probe_and_verify_discovery(
                         headers=hdr,
                         timeout=aiohttp.ClientTimeout(total=7),
                     ) as resp:
+                        if resp.status == 404:
+                            continue
                         txt = await resp.text(errors="ignore")
                         parsed = parse_dirty_json(txt)
-                        if isinstance(parsed, dict) and (
-                            "status" in parsed
-                            or "data" in parsed
-                            or "message" in parsed
-                        ):
-                            # Confirm it's genuinely an Appx-style JSON response
-                            if parsed.get("status") in (200, 201, 400, 401, 403, 404) or isinstance(parsed.get("data"), list):
-                                return origin
+                        if not isinstance(parsed, dict):
+                            continue
+                        st = parsed.get("status")
+                        data = parsed.get("data")
+                        msg = str(parsed.get("message", "")).lower()
+                        # Score 100: live Appx returning real non-empty list of courses/exams!
+                        if st == 200 and isinstance(data, list) and len(data) > 0:
+                            best_score = max(best_score, 100 + min(50, len(data)))
+                        # Score 40: live Appx endpoint returning empty list (auth/category required)
+                        elif st == 200 and isinstance(data, list):
+                            best_score = max(best_score, 40)
+                        # Score 30: explicit Appx auth/token required message (not generic 404/Nginx error)
+                        elif st in (401, 403) and any(k in msg for k in ("auth", "token", "login", "unauthorized", "key", "header")):
+                            best_score = max(best_score, 30)
             except Exception:
                 pass
-        return None
+        return (best_score, origin) if best_score > 0 else None
 
     if appx_candidates:
-        probe_res = await asyncio.gather(*(test_appx_origin(o) for o in appx_candidates[:12]), return_exceptions=True)
-        for hit in probe_res:
-            if isinstance(hit, str) and hit:
-                result["verified"] = True
-                result["platform"] = "appx"
-                result["api"] = hit.rstrip("/")
-                host = urllib.parse.urlparse(hit).hostname or fallback_name
-                if fallback_name in ("AutoApp", "Uploaded APK"):
-                    result["app_name"] = host.split(".")[0].replace("api", "").title() or host
-                return result
+        probe_res = await asyncio.gather(*(test_appx_origin(o) for o in appx_candidates[:14]), return_exceptions=True)
+        valid_hits = [h for h in probe_res if isinstance(h, tuple) and h[0] > 0]
+        if valid_hits:
+            valid_hits.sort(key=lambda x: x[0], reverse=True)
+            best_score, best_origin = valid_hits[0]
+            result["verified"] = True
+            result["platform"] = "appx"
+            result["api"] = best_origin.rstrip("/")
+            result["probe_score"] = best_score
+            host = urllib.parse.urlparse(best_origin).hostname or fallback_name
+            if fallback_name in ("AutoApp", "Uploaded APK"):
+                result["app_name"] = host.split(".")[0].replace("api", "").title() or host
+            return result
 
     # 2. Probe Classplus orgCodes if Classplus signals or org_codes found
     org_codes = list(scan.get("org_codes", []))
@@ -2341,7 +2404,7 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**🤖 Universal Coaching Auto-Extractor v3.3 (Deep X-Ray)**\n"
+        "**🤖 Universal Coaching Auto-Extractor v3.4 (X-Ray Pro)**\n"
         f"Status: {auth_status}\n\n"
         "🔥 **Zero-Hassle Mode:** Seedha **Play Store Link** (Sabse Fast!), **Direct APK / Drive Link**, ya **`.apk` file** yahan bhej dein — "
         "bot live progress + auto-heal ke saath API URL / OrgCode nikal kar aapke Phone + OTP se login karega!\n\n"
@@ -2494,6 +2557,7 @@ async def perform_appx_login(
     user_id: int,
     status_msg: Message,
     app_name: str = "App",
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, str]:
     creds = await ask_user(
         chat_id,
@@ -2509,8 +2573,8 @@ async def perform_appx_login(
     if not creds or creds.lower() == "skip":
         return "", ""
 
-    hdr_and = make_headers(mode="android")
-    hdr_web = make_headers(mode="web")
+    hdr_and = make_headers(mode="android", extra_headers=extra_headers)
+    hdr_web = make_headers(mode="web", extra_headers=extra_headers)
 
     if creds.count(".") == 2 and len(creds) > 80:
         parts = creds.split("*", 1)
@@ -2623,10 +2687,11 @@ async def fetch_all_courses(
     api: str,
     token: str,
     uid_str: str,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[Dict[str, Any]], int, str]:
     courses_map: Dict[str, Dict[str, Any]] = {}
-    hdr_android = make_headers(token, uid_str, mode="android")
-    hdr_web = make_headers(token, uid_str, mode="web")
+    hdr_android = make_headers(token, uid_str, mode="android", extra_headers=extra_headers)
+    hdr_web = make_headers(token, uid_str, mode="web", extra_headers=extra_headers)
     diag_status = ""
 
     purchased_endpoints = []
@@ -2726,10 +2791,11 @@ async def search_courses_live(
     token: str,
     uid_str: str,
     keyword: str,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     courses_map: Dict[str, Dict[str, Any]] = {}
-    hdr_android = make_headers(token, uid_str, mode="android")
-    hdr_web = make_headers(token, uid_str, mode="web")
+    hdr_android = make_headers(token, uid_str, mode="android", extra_headers=extra_headers)
+    hdr_web = make_headers(token, uid_str, mode="web", extra_headers=extra_headers)
     enc = urllib.parse.quote(keyword.strip())
     search_urls = [
         (f"{api}/get/search?search_term={enc}", hdr_web),
@@ -2752,9 +2818,10 @@ async def fetch_course_meta_by_id(
     token: str,
     uid_str: str,
     fast_scan: bool = False,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    hdr_web = make_headers(token, uid_str, mode="web")
-    hdr_and = make_headers(token, uid_str, mode="android")
+    hdr_web = make_headers(token, uid_str, mode="web", extra_headers=extra_headers)
+    hdr_and = make_headers(token, uid_str, mode="android", extra_headers=extra_headers)
     endpoints = (
         [(f"{api}/get/course_by_id?id={course_id}", hdr_web)]
         if fast_scan
@@ -2788,6 +2855,7 @@ async def scan_course_id_range(
     token: str,
     uid_str: str,
     progress_cb=None,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     scan_sem = asyncio.Semaphore(min(25, max(10, config.MAX_CONCURRENCY)))
     found: List[Dict[str, Any]] = []
@@ -2799,7 +2867,7 @@ async def scan_course_id_range(
     for chunk_start in range(start_id, end_id + 1, chunk_size):
         chunk_end = min(end_id, chunk_start + chunk_size - 1)
         tasks = [
-            fetch_course_meta_by_id(session, scan_sem, api, str(cid), token, uid_str, fast_scan=True)
+            fetch_course_meta_by_id(session, scan_sem, api, str(cid), token, uid_str, fast_scan=True, extra_headers=extra_headers)
             for cid in range(chunk_start, chunk_end + 1)
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2866,8 +2934,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.3** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.3")
+    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.4** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.4")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -2879,7 +2947,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v3.3 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v3.4 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -2949,7 +3017,11 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                             force=True,
                         )
                         name_det = await auto_resolve_by_app_name(session, clean_guess, tracker)
-                        detected = name_det if name_det.get("verified") else apk_xray
+                        # Only accept cloud mirror fallback if it actually has LIVE courses (probe_score >= 100)!
+                        if name_det.get("verified") and name_det.get("probe_score", 0) >= 100:
+                            detected = name_det
+                        else:
+                            detected = apk_xray
                 else:
                     # SELF-HEAL! Telegram MTProto stalled on Render 0.1 CPU (pyaes) -> Auto-recover via Name Probe!
                     await tracker.update(
@@ -3031,10 +3103,10 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                                 force=True,
                             )
                             name_det = await auto_resolve_by_app_name(session, title_hint, tracker)
-                            if name_det.get("verified"):
+                            # Only accept cloud mirror fallback if it actually has LIVE courses (probe_score >= 100)!
+                            if name_det.get("verified") and name_det.get("probe_score", 0) >= 100:
                                 detected = name_det
                             else:
-                                # Preserve rich APK X-Ray data for diagnostic report
                                 detected = apk_xray
                 else:
                     target_site = dev_site or raw_text
@@ -3104,16 +3176,51 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                 ep_txt = "\n".join(f"• `{e}`" for e in eps[:6])
 
                 extra_sec = f"\n\n**API Routes Found:**\n{ep_txt}" if ep_txt else ""
+                # Write full X-Ray dump file so zero intel is lost
+                xray_path = f"xray_{user_id}_{int(time.time())}.txt"
+                try:
+                    with open(xray_path, "w", encoding="utf-8") as xf:
+                        xf.write(f"APP: {detected.get('app_name', 'App')}\n")
+                        xf.write(f"FRAMEWORK: {detected.get('framework')}\n")
+                        xf.write(f"SIGNALS: {sig_str}\n")
+                        xf.write(f"PROTECTIONS: {prots}\n")
+                        xf.write(f"CUSTOM_SO_LIBS: {', '.join(detected.get('custom_so_libs', []))}\n")
+                        xf.write(f"CUSTOM_HEADERS: {detected.get('custom_headers', {})}\n\n")
+                        xf.write("=== CLEAN DOMAINS ===\n")
+                        for u in detected.get("candidates", []):
+                            xf.write(f"{u}\n")
+                        xf.write("\n=== BARE HOSTS (BuildConfig / network_security_config) ===\n")
+                        for bh in detected.get("bare_hosts", []):
+                            xf.write(f"{bh}\n")
+                        xf.write("\n=== API ROUTES / ENDPOINTS ===\n")
+                        for ep in detected.get("endpoints", []):
+                            xf.write(f"{ep}\n")
+                    with open(xray_path, "rb") as xf:
+                        await bot.send_document(
+                            chat_id,
+                            document=xf,
+                            file_name=f"{sanitize_filename(detected.get('app_name', 'app'))}_xray_report.txt",
+                            caption="🔬 Full Deep X-Ray Dump (Custom Backend Intel)",
+                        )
+                except Exception:
+                    pass
+                finally:
+                    if os.path.exists(xray_path):
+                        try:
+                            os.remove(xray_path)
+                        except OSError:
+                            pass
+
                 await safe_edit(
                     status_msg,
                     f"🔬 **Deep APK X-Ray Report (`{detected.get('app_name', 'App')}`)**\n"
                     f"• **Framework:** `{detected.get('framework')}`\n"
-                    f"• **Backend Type:** `{sig_str}` (Not standard Appx / Classplus)\n"
+                    f"• **Detected Vendor/Backend:** `{sig_str}`\n"
                     f"• **Protection/Packer:** `{prots}`\n"
                     f"• **Custom Native `.so`:** `{so_libs}`\n\n"
-                    f"**Clean App Domains (Junk Filtered):**\n{cands_txt}{extra_sec}\n\n"
-                    "💡 **Iska Matlab:** Ye app Appx/Classplus ke bajaye apne **custom backend** par chal rahi hai (ya API native-encrypted hai).\n"
-                    "Agar upar koi Appx API dikhe to `/login` mein paste karein, warna is X-Ray report ka screenshot bhej dein taaki is app ke liye dedicated module add kiya ja sake!",
+                    f"**Clean App Domains:**\n{cands_txt}{extra_sec}\n\n"
+                    "📄 Upar bheji hui **`_xray_report.txt`** file mein is app ke saare hidden hosts aur API routes nikal aaye hain.\n"
+                    "Ye app standard Appx/Classplus nahi hai — is report ko bhej dein taaki isi app ke custom backend ka exact module joda ja sake!",
                 )
                 return
 
@@ -3447,7 +3554,7 @@ async def continue_appx_pipeline(
             if use_saved and use_saved.lower().startswith("y"):
                 token, app_uid = saved["token"], saved["userid"]
         if not token:
-            token, app_uid = await perform_appx_login(session, sem, api, chat_id, user_id, status_msg, app_name=app_name)
+            token, app_uid = await perform_appx_login(session, sem, api, chat_id, user_id, status_msg, app_name=app_name, extra_headers=extra_headers)
             if token:
                 USER_SESSIONS[user_id] = {
                     "platform": "appx",
@@ -3488,7 +3595,7 @@ async def continue_appx_pipeline(
                 f"• Checked: `{done}/{total}` | ✅ Active Courses: `{hits}`",
             )
 
-        found_courses = await scan_course_id_range(session, api, s_id, e_id, token, app_uid, on_scan_prog)
+        found_courses = await scan_course_id_range(session, api, s_id, e_id, token, app_uid, on_scan_prog, extra_headers=extra_headers)
         if not found_courses:
             await safe_edit(
                 status_msg,
@@ -3521,7 +3628,7 @@ async def continue_appx_pipeline(
         dcid = parse_direct_course_id(pick_id)
         if dcid:
             selected = next((c for c in found_courses if c["id"] == dcid), None) or (
-                await fetch_course_meta_by_id(session, sem, api, dcid, token, app_uid)
+                await fetch_course_meta_by_id(session, sem, api, dcid, token, app_uid, extra_headers=extra_headers)
                 or {"id": dcid, "course_name": f"Course_{dcid}", "folder_wise_course": ""}
             )
         elif pick_id.isdigit() and 1 <= int(pick_id) <= len(found_courses):
@@ -3544,14 +3651,14 @@ async def continue_appx_pipeline(
         if not cid:
             await safe_edit(status_msg, f"❌ {note}\nTip: `/scanid` use karein.")
             return
-        selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid) or {
+        selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid, extra_headers=extra_headers) or {
             "id": cid, "course_name": f"Course_{cid}", "folder_wise_course": ""
         }
 
     # Mode C: Full Catalog (My Purchased + All Categories + Live Search + Auto-Scan Fallback)
     else:
         await safe_edit(status_msg, f"🔎 **{app_name}** ke saare batches (My Batches + All Categories) load ho rahe hain...")
-        courses, cat_count, diag_status = await fetch_all_courses(session, sem, api, token, app_uid)
+        courses, cat_count, diag_status = await fetch_all_courses(session, sem, api, token, app_uid, extra_headers=extra_headers)
 
         # Smart Auto-Fallback: if catalog returned <= 3 batches, automatically quick-scan IDs 1-150!
         if len(courses) <= 3:
@@ -3559,7 +3666,7 @@ async def continue_appx_pipeline(
                 status_msg,
                 f"🔎 Default list mein sirf `{len(courses)}` batch aaye — hidden batches dhoondhne ke liye auto quick-scan (`1-150`) chal raha hai...",
             )
-            quick_found = await scan_course_id_range(session, api, 1, 150, token, app_uid)
+            quick_found = await scan_course_id_range(session, api, 1, 150, token, app_uid, extra_headers=extra_headers)
             existing_ids = {c["id"] for c in courses}
             for qc in quick_found:
                 if qc["id"] not in existing_ids:
@@ -3626,7 +3733,7 @@ async def continue_appx_pipeline(
             async def on_s2(done, total, hits):
                 await safe_edit(status_msg, f"🔎 Scanning `{s_id}-{e_id}`: `{done}/{total}` | Found: `{hits}`")
 
-            found_c = await scan_course_id_range(session, api, s_id, e_id, token, app_uid, on_s2)
+            found_c = await scan_course_id_range(session, api, s_id, e_id, token, app_uid, on_s2, extra_headers=extra_headers)
             if not found_c:
                 await safe_edit(status_msg, f"❌ Range `{s_id}-{e_id}` mein koi course nahi mila.")
                 return
@@ -3652,7 +3759,7 @@ async def continue_appx_pipeline(
             if not cid:
                 await safe_edit(status_msg, f"❌ {note}")
                 return
-            selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid) or {
+            selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid, extra_headers=extra_headers) or {
                 "id": cid, "course_name": f"Course_{cid}", "folder_wise_course": ""
             }
         elif choice_str.isdigit() and courses:
@@ -3664,7 +3771,7 @@ async def continue_appx_pipeline(
         else:
             kw = choice_str.strip()
             await safe_edit(status_msg, f"🔎 **{app_name}** par `{kw}` live search ho raha hai...")
-            live_hits = await search_courses_live(session, sem, api, token, app_uid, kw)
+            live_hits = await search_courses_live(session, sem, api, token, app_uid, kw, extra_headers=extra_headers)
             local_hits = [c for c in courses if kw.lower() in c["course_name"].lower()]
             merged = {c["id"]: c for c in live_hits + local_hits}
             filtered = list(merged.values())
@@ -3677,7 +3784,7 @@ async def continue_appx_pipeline(
                 return
             dc2 = parse_direct_course_id(pick2)
             if dc2:
-                selected = await fetch_course_meta_by_id(session, sem, api, dc2, token, app_uid) or {"id": dc2, "course_name": f"Course_{dc2}", "folder_wise_course": ""}
+                selected = await fetch_course_meta_by_id(session, sem, api, dc2, token, app_uid, extra_headers=extra_headers) or {"id": dc2, "course_name": f"Course_{dc2}", "folder_wise_course": ""}
             elif pick2.isdigit() and 1 <= int(pick2) <= len(filtered[:35]):
                 selected = filtered[int(pick2) - 1]
             else:
@@ -3735,7 +3842,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.3 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.4 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -3764,7 +3871,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Universal Auto-Extractor Bot v3.3 online as @{me.username} (ID: {me.id})")
+    logger.info(f"Universal Auto-Extractor Bot v3.4 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
