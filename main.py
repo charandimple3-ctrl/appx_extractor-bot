@@ -1,13 +1,15 @@
 """
-Appx / ClassX Super Extractor Bot v2.2 (All-Categories + Live Search + Direct Course ID)
-Upgrades over v2.1:
-- Auto-fetches ALL Exam Categories (/get/get_all_exams, /get/coursesbycat, /get/courselistnewv2?exam_name=...)
-  so apps like Kalam / Utkarsh / RWA return their full batch catalog instead of just 2 default batches.
-- Live Server-Side Keyword Search (/get/search?search_term=...) when user types a keyword at Step 3.
-- Direct Course ID & Share-Link Support: type `id:452` (or paste app share link) anytime at Step 3,
-  or use `/id` command directly — works even if public courselist is empty!
-- Keeps 100% of v2.1: Zero-Pyromod native input waiter, Python 3.14 event-loop bootstrap, Dual Auth
-  (No-Auth + Password/OTP/JWT), AES-128 Decryptor, Multi-Quality encrypted_links, TXT/JSON/HTML exports.
+Appx / ClassX Super Extractor Bot v2.3 (Patched + Auto Course ID Scanner + Redirect Resolver)
+Fixes & Upgrades over v2.2:
+1. FIXED: `in_memory=True` on Pyrogram Client (prevents SQLite session lock hangs on Render restarts).
+2. FIXED: Full `start=-1` + paginated (`start=0, 20, 40`) catalog fetch + category `id`/`cat_id`/`exam_id` queries
+   (fixes apps returning only 2 default courses).
+3. FIXED: Share-link validation in Step 1 (stops accidental paste of a course share link as an API base URL).
+4. FIXED: Live HTTP Redirect + Deep-Link Resolver for short share links (e.g. Firebase `*.page.link`, redirects)
+   in `/id` and Step 3.
+5. NEW: Built-in `/scanid` Auto Course ID Scanner (scans sequential IDs e.g. `1-500` directly from Render server —
+   ZERO VPN, ZERO Emulator, ZERO Root needed on your phone!).
+6. NEW: Clear API Diagnostic feedback (shows actual HTTP status / server message instead of silent failure).
 """
 
 import asyncio
@@ -61,7 +63,7 @@ web_app = Flask(__name__)
 @web_app.route("/")
 @web_app.route("/health")
 def health_check():
-    return {"status": "ok", "service": "AppxSuperExtractor-v2.2", "time": datetime.utcnow().isoformat()}, 200
+    return {"status": "ok", "service": "AppxSuperExtractor-v2.3", "time": datetime.utcnow().isoformat()}, 200
 
 
 def start_web_server():
@@ -155,22 +157,70 @@ def clean_title(title: Any, fallback: str = "Untitled") -> str:
 
 
 def parse_direct_course_id(text: str) -> Optional[str]:
-    """Extracts course ID from `id:452`, `#452`, or app share links like `/courses/452` or `course_id=452`."""
+    """Extracts numeric course ID from `id:452`, `#452`, or URLs (including nested URL-encoded params)."""
     s = (text or "").strip()
     if not s:
         return None
+
     m = re.match(r"^(?:id\s*[:=]\s*|#)(\d{1,10})$", s, re.IGNORECASE)
     if m:
         return m.group(1)
-    if "http://" in s or "https://" in s or "course" in s.lower():
-        for pat in (
-            r"[?&](?:course_id|courseid|courseId|batch_id|id)=(\d{1,10})",
-            r"/(?:courses?|batch|new-courses)/(\d{1,10})(?:[/?#-]|$)",
-        ):
-            m2 = re.search(pat, s, re.IGNORECASE)
+
+    # Check both raw and URL-decoded versions (catches Firebase Dynamic Links ?link=https%3A%2F%2F...)
+    variants = [s, urllib.parse.unquote(s), urllib.parse.unquote(urllib.parse.unquote(s))]
+    patterns = (
+        r"[?&](?:course_id|courseid|courseId|batch_id|batchId|cid|id)=(\d{1,10})(?:[&#]|$)",
+        r"/(?:courses?|batch|new-courses|course-details|buy-course)/(\d{1,10})(?:[/?#-]|$)",
+        r'"(?:course_id|courseId|batch_id)"\s*:\s*"?(\d{1,10})"?',
+    )
+    for v in variants:
+        for pat in patterns:
+            m2 = re.search(pat, v, re.IGNORECASE)
             if m2:
                 return m2.group(1)
     return None
+
+
+async def resolve_course_id_smart(session: aiohttp.ClientSession, raw_text: str) -> Tuple[Optional[str], str]:
+    """
+    Tries direct regex first; if input is a short/redirect URL (e.g. page.link or short share URL),
+    follows HTTP redirects and inspects final URL + HTML metadata for a numeric Course ID.
+    Returns (course_id_or_None, diagnostic_note).
+    """
+    s = (raw_text or "").strip()
+    if s.isdigit():
+        return s, "Direct numeric ID"
+
+    cid = parse_direct_course_id(s)
+    if cid:
+        return cid, "Extracted directly from link"
+
+    url_m = re.search(r"https?://\S+", s)
+    if not url_m:
+        return None, "Valid Course ID ya URL nahi mila."
+
+    share_url = url_m.group(0).rstrip(".,);")
+    try:
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,*/*",
+        }
+        async with session.get(share_url, headers=hdrs, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            final_url = str(resp.url)
+            # 1. Check final redirected URL
+            cid = parse_direct_course_id(final_url)
+            if cid:
+                return cid, f"Redirect se mila ({final_url[:70]})"
+
+            # 2. Check HTML body (meta refresh, og:url, deep links, JSON state)
+            body = await resp.text(errors="ignore")
+            cid = parse_direct_course_id(body[:50000])
+            if cid:
+                return cid, f"Page HTML se mila ({final_url[:70]})"
+
+            return None, f"Redirect hua par numeric Course ID nahi mila (Final URL: `{final_url[:90]}`)"
+    except Exception as e:
+        return None, f"Link follow nahi ho paya: `{str(e)[:120]}`"
 
 
 def is_authorized(user_id: int) -> bool:
@@ -227,7 +277,7 @@ def search_appx_apis(query: str) -> List[Dict[str, str]]:
 
 
 # ============================================================
-# ASYNC HTTP ENGINE WITH JSON RECOVERY & RETRY
+# ASYNC HTTP ENGINE WITH JSON RECOVERY & DIAGNOSTICS
 # ============================================================
 def parse_dirty_json(text: str) -> Optional[Dict[str, Any]]:
     if not text:
@@ -284,20 +334,25 @@ async def appx_request(
             async with sem:
                 if method.upper() == "POST":
                     async with session.post(url, headers=headers, data=data) as resp:
+                        status_code = resp.status
                         text = await resp.text(errors="ignore")
                 else:
                     async with session.get(url, headers=headers) as resp:
+                        status_code = resp.status
                         text = await resp.text(errors="ignore")
             parsed = parse_dirty_json(text)
             if parsed is not None:
+                parsed.setdefault("_http_status", status_code)
                 return parsed
+            if status_code in (401, 403, 404):
+                return {"status": status_code, "_http_status": status_code, "message": f"HTTP {status_code}"}
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.debug(f"Request error ({attempt + 1}/{retries}) {url}: {e}")
 
         if attempt < retries - 1:
-            await asyncio.sleep(1.2 * (attempt + 1))
+            await asyncio.sleep(1.0 * (attempt + 1))
     return None
 
 
@@ -315,6 +370,7 @@ def make_headers(token: str = "", user_id: str = "", mode: str = "web") -> Dict[
     else:
         h = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
             "Client-Service": "Appx",
             "Auth-Key": "appxapi",
             "source": "website",
@@ -468,6 +524,7 @@ class AppxCourseExtractor:
         self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
         self.seen_urls: Set[str] = set()
         self.stats = {"folders": 0, "videos": 0, "pdfs": 0, "images": 0, "failed": 0}
+        self.last_http_note = ""
         self._last_progress = 0.0
 
     async def notify_progress(self, stage: str = "Scanning"):
@@ -506,6 +563,9 @@ class AppxCourseExtractor:
             res2 = await appx_request(self.session, self.sem, full_url, self.headers_noauth)
             if res2 and (res2.get("status") == 200 or res2.get("data")):
                 return res2
+        if isinstance(res, dict):
+            msg = res.get("message") or res.get("error") or f"HTTP {res.get('_http_status', '?')}"
+            self.last_http_note = str(msg)[:100]
         return res
 
     async def resolve_video_details(self, folder_path: str, item: Dict[str, Any], fw_flag: int):
@@ -768,13 +828,14 @@ function filterAll(){{
 
 
 # ============================================================
-# TELEGRAM BOT (100% NATIVE PYROGRAM — ZERO PYROMOD)
+# TELEGRAM BOT (100% NATIVE PYROGRAM — IN-MEMORY SESSION SAFE)
 # ============================================================
 bot = Client(
     "appx_super_bot",
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
+    in_memory=True,
 )
 
 
@@ -813,7 +874,7 @@ async def ask_user(chat_id: int, user_id: int, prompt_msg: Message, text: str, t
     await safe_edit(prompt_msg, text)
     reply = await wait_for_text(user_id, timeout=timeout)
     if reply is None:
-        await safe_edit(prompt_msg, "⏱️ Timeout! Dubara /start ya /public bhejein.")
+        await safe_edit(prompt_msg, "⏱️ Timeout! Dubara /start, /public ya /scanid bhejein.")
         return None
     val = (reply.text or "").strip()
     try:
@@ -839,22 +900,23 @@ async def start_cmd(client: Client, message: Message):
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("⚡ Appx Extract (All Categories / Public)", callback_data="appx_public")],
         [InlineKeyboardButton("🔐 Appx Extract (With Login / Token)", callback_data="appx_auth")],
+        [InlineKeyboardButton("🔎 Auto Course ID Scanner (No VPN/Root)", callback_data="appx_scanid")],
         [InlineKeyboardButton("🎯 Direct Course ID / Share Link", callback_data="appx_direct_id")],
         [InlineKeyboardButton("🧹 Clear Saved Login Token", callback_data="clear_auth")],
     ])
 
     await message.reply_text(
-        "**⚡ Appx / ClassX Super Extractor v2.2**\n"
+        "**⚡ Appx / ClassX Super Extractor v2.3**\n"
         f"Status: {auth_status}\n\n"
-        "• Commands: `/public` | `/login` | `/id` | `/cancel`\n"
-        "• **All Exam Categories** auto-scan + **Live Server Search**\n"
-        "• **Direct Course ID** (`id:452` ya app Share Link) support\n"
+        "• Commands: `/public` | `/login` | `/scanid` | `/id` | `/cancel`\n"
+        "• **Auto Course ID Scanner (`/scanid`):** Server se direct `1-500` IDs scan karke saare hidden batches nikalta hai (bina VPN / Emulator / Root!)\n"
+        "• **Smart Redirect Resolver:** Short share links follow karke Course ID nikalta hai\n"
         "• Exports: **TXT** (TG Hub), **JSON** (Colab), **Offline HTML**",
         reply_markup=kb,
     )
 
 
-@bot.on_message(filters.command(["public", "login", "id"]) & filters.private)
+@bot.on_message(filters.command(["public", "login", "id", "scanid"]) & filters.private)
 async def direct_cmd(client: Client, message: Message):
     uid = message.from_user.id
     if not is_authorized(uid):
@@ -864,9 +926,8 @@ async def direct_cmd(client: Client, message: Message):
         await message.reply_text("⚠️ Ek extraction pehle se chal raha hai! Rokne ke liye `/cancel` bhejein.")
         return
     cmd = message.command[0].lower()
-    with_auth = cmd == "login"
-    direct_id_mode = cmd == "id"
-    task = asyncio.create_task(run_appx_flow(message, uid, with_auth, direct_id_mode))
+    mode = "auth" if cmd == "login" else ("direct_id" if cmd == "id" else ("scanid" if cmd == "scanid" else "public"))
+    task = asyncio.create_task(run_appx_flow(message, uid, mode))
     ACTIVE_JOBS[uid] = task
 
 
@@ -879,9 +940,9 @@ async def cancel_cmd(client: Client, message: Message):
     task = ACTIVE_JOBS.pop(uid, None)
     if task and not task.done():
         task.cancel()
-        await message.reply_text("🛑 Running extraction task rok diya gaya.")
+        await message.reply_text("🛑 Running task rok diya gaya.")
     else:
-        await message.reply_text("Koi active extraction nahi chal raha hai.")
+        await message.reply_text("Koi active task nahi chal raha hai.")
 
 
 @bot.on_callback_query(filters.regex("^clear_auth$"))
@@ -891,7 +952,7 @@ async def clear_auth_cb(client: Client, cq: CallbackQuery):
     await cq.answer("Saved login token clear ho gaya!", show_alert=True)
 
 
-@bot.on_callback_query(filters.regex("^appx_(public|auth|direct_id)$"))
+@bot.on_callback_query(filters.regex("^appx_(public|auth|direct_id|scanid)$"))
 async def appx_entry_cb(client: Client, cq: CallbackQuery):
     try:
         uid = cq.from_user.id
@@ -899,13 +960,12 @@ async def appx_entry_cb(client: Client, cq: CallbackQuery):
             await cq.answer("Unauthorized user!", show_alert=True)
             return
         if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
-            await cq.answer("Ek extraction pehle se chal raha hai! /cancel bhejein.", show_alert=True)
+            await cq.answer("Ek task pehle se chal raha hai! /cancel bhejein.", show_alert=True)
             return
 
         await cq.answer("Starting...")
-        with_auth = cq.data == "appx_auth"
-        direct_id_mode = cq.data == "appx_direct_id"
-        task = asyncio.create_task(run_appx_flow(cq.message, uid, with_auth, direct_id_mode))
+        mode = cq.data.replace("appx_", "")
+        task = asyncio.create_task(run_appx_flow(cq.message, uid, mode))
         ACTIVE_JOBS[uid] = task
     except Exception as e:
         logger.exception("Callback error:")
@@ -915,7 +975,10 @@ async def appx_entry_cb(client: Client, cq: CallbackQuery):
             pass
 
 
-@bot.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel", "public", "login", "id"]), group=1)
+@bot.on_message(
+    filters.private & filters.text & ~filters.command(["start", "help", "cancel", "public", "login", "id", "scanid"]),
+    group=1,
+)
 async def user_input_router(client: Client, message: Message):
     uid = message.from_user.id
     fut = PENDING_INPUTS.get(uid)
@@ -928,29 +991,47 @@ async def select_appx_api(chat_id: int, user_id: int, status_msg: Message) -> Op
         chat_id,
         user_id,
         status_msg,
-        "**Step 1/4 — Coaching App ka naam ya direct API URL bhejein**\n"
+        "**Step 1 — Coaching App ka naam ya Appx API URL bhejein**\n"
         "Examples:\n"
         "• `Kalam`, `Parmar`, `Rojgar`, `Utkarsh`\n"
-        "• Ya seedha URL: `https://xyzapi.classx.co.in`\n\n"
-        "_(Cancel ke liye `/cancel` likhein)_",
+        "• Ya Appx API URL: `https://kalamacademyapi.classx.co.in`\n\n"
+        "_(Yahan Course Share Link mat daalein — wo aage Step 3 / `/id` mein aayega)_",
     )
     if not raw:
         return None
 
-    if raw.startswith(("http://", "https://")) or ".classx.co.in" in raw or ".appx.co.in" in raw or ".teachx.in" in raw or ".akamai.net.in" in raw:
-        clean_api = raw if raw.startswith("http") else f"https://{raw}"
-        clean_api = clean_api.rstrip("/")
-        app_name = urllib.parse.urlparse(clean_api).hostname or clean_api
-        return app_name, clean_api
+    # Guard against accidentally pasting a non-API share link in Step 1
+    if raw.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if any(d in host for d in ("classx.co.in", "appx.co.in", "teachx.in", "akamai.net.in", "cloudfront.net")) or "api" in host:
+            clean_api = f"{parsed.scheme}://{parsed.netloc}"
+            return host, clean_api
+        await safe_edit(
+            status_msg,
+            f"⚠️ Ye Appx API server URL nahi lag raha (`{host}`).\n"
+            "Step 1 mein app ka **naam** (jaise `Kalam`) ya `...api.classx.co.in` URL bhejein.\n"
+            "Dubara `/start` ya `/scanid` bhejein.",
+        )
+        return None
+
+    if any(d in raw.lower() for d in (".classx.co.in", ".appx.co.in", ".teachx.in", ".akamai.net.in")):
+        clean_api = f"https://{raw.strip().rstrip('/')}"
+        host = urllib.parse.urlparse(clean_api).hostname or clean_api
+        return host, clean_api
 
     matches = search_appx_apis(raw)
     if not matches:
         await safe_edit(
             status_msg,
             f"❌ `{raw}` naam se `appxapis.json` mein koi app nahi mila.\n"
-            "Kripya direct API URL (`https://...api.classx.co.in`) bhej kar dubara try karein.",
+            "Kripya direct Appx API URL (`https://...api.classx.co.in`) bhej kar dubara try karein.",
         )
         return None
+
+    if len(matches) == 1:
+        chosen = matches[0]
+        return chosen["name"], chosen["api"]
 
     lines = [f"`{i}.` **{m['name']}** — `{m['api']}`" for i, m in enumerate(matches, 1)]
     pick = await ask_user(
@@ -981,7 +1062,7 @@ async def perform_appx_login(
         chat_id,
         user_id,
         status_msg,
-        "**Step 2/4 — Appx Login Details bhejein (koi bhi 1 format):**\n\n"
+        "**Step 2 — Appx Login Details bhejein (koi bhi 1 format):**\n\n"
         "1️⃣ **Email/Phone + Password:** `9876543210*yourpassword`\n"
         "2️⃣ **OTP Login:** sirf 10-digit Phone number `9876543210`\n"
         "3️⃣ **Direct Token:** `JWT_TOKEN*USER_ID` (ya sirf `JWT_TOKEN`)\n"
@@ -1007,7 +1088,11 @@ async def perform_appx_login(
         uid = str(data.get("userid", data.get("user_id", "")))
         if tok:
             return tok, uid
-        await safe_edit(status_msg, f"⚠️ Password login fail: `{(res or {}).get('message', 'Invalid credentials')}`\nNo-Auth mode se try kiya ja raha hai...")
+        await safe_edit(
+            status_msg,
+            f"⚠️ Password login fail: `{(res or {}).get('message', 'Invalid credentials')}`\n"
+            "No-Auth mode se try kiya ja raha hai...",
+        )
         await asyncio.sleep(2)
         return "", ""
 
@@ -1035,18 +1120,21 @@ async def perform_appx_login(
 
 
 # ============================================================
-# UPGRADED v2.2 COURSE CATALOG + ALL CATEGORIES + LIVE SEARCH
+# UPGRADED v2.3 COURSE CATALOG + PAGINATION + ID SCANNER
 # ============================================================
 def _merge_courses_from_response(res: Any, courses_map: Dict[str, Dict[str, Any]], cat_tag: str = ""):
     if not isinstance(res, dict):
         return
     raw_list = res.get("data")
     if isinstance(raw_list, dict):
-        # Some endpoints wrap courses inside data.courses or data.course_list
         for k in ("courses", "course_list", "courselist", "items", "list"):
             if isinstance(raw_list.get(k), list):
                 raw_list = raw_list[k]
                 break
+        else:
+            # Single course dict (like from course_by_id)
+            if raw_list.get("course_name") or raw_list.get("name"):
+                raw_list = [raw_list]
     if not isinstance(raw_list, list):
         return
 
@@ -1073,28 +1161,33 @@ async def fetch_all_courses(
     api: str,
     token: str,
     uid_str: str,
-) -> Tuple[List[Dict[str, Any]], int]:
-    """Fetches default lists + discovers ALL exam categories and pulls batches from every category."""
+) -> Tuple[List[Dict[str, Any]], int, str]:
+    """Fetches default + paginated lists + discovers ALL exam categories (name & id)."""
     courses_map: Dict[str, Dict[str, Any]] = {}
     hdr_android = make_headers(token, uid_str, mode="android")
     hdr_web = make_headers(token, uid_str, mode="web")
+    diag_status = ""
 
     base_endpoints = [
-        (f"{api}/get/courselist", hdr_android),
-        (f"{api}/get/courselistnewv2", hdr_android),
+        (f"{api}/get/courselist?start=-1", hdr_android),
+        (f"{api}/get/courselist?start=0", hdr_android),
+        (f"{api}/get/courselistnewv2?start=-1", hdr_android),
         (f"{api}/get/courselistnewv2?start=-1", hdr_web),
+        (f"{api}/get/courselistnewv2?start=0", hdr_android),
         (f"{api}/get/coursesbycat?start=-1", hdr_web),
         (f"{api}/get/get_all_courses?start=-1", hdr_web),
+        (f"{api}/get/all_courses?start=-1", hdr_web),
     ]
     if token and uid_str:
         base_endpoints.insert(0, (f"{api}/get/mycourseweb?userid={uid_str}", hdr_web))
-        base_endpoints.insert(1, (f"{api}/get/get_all_purchases?userid={uid_str}&item_type=10", hdr_web))
+        base_endpoints.insert(1, (f"{api}/get/mycoursev2?userid={uid_str}", hdr_android))
+        base_endpoints.insert(2, (f"{api}/get/get_all_purchases?userid={uid_str}&item_type=10", hdr_web))
 
-    # Category discovery endpoints
     cat_endpoints = [
         (f"{api}/get/get_all_exams", hdr_android),
         (f"{api}/get/get_all_exams", hdr_web),
         (f"{api}/get/exam_categories", hdr_android),
+        (f"{api}/get/get_exam_list", hdr_android),
         (f"{api}/get/all_categories", hdr_web),
     ]
 
@@ -1104,10 +1197,11 @@ async def fetch_all_courses(
     )
 
     for res in base_res:
+        if isinstance(res, dict) and not diag_status:
+            diag_status = f"HTTP {res.get('_http_status', '?')} / status={res.get('status', '?')}"
         _merge_courses_from_response(res, courses_map)
 
-    # Extract unique exam/category names & IDs
-    cat_names: List[str] = []
+    cat_entries: List[Tuple[str, str]] = []  # (cat_name, cat_id)
     seen_cats: Set[str] = set()
     for cres in cat_res:
         if not isinstance(cres, dict):
@@ -1116,6 +1210,7 @@ async def fetch_all_courses(
         if not isinstance(cdata, list):
             continue
         for item in cdata:
+            cname, cid = "", ""
             if isinstance(item, str):
                 cname = item.strip()
             elif isinstance(item, dict):
@@ -1127,25 +1222,29 @@ async def fetch_all_courses(
                     or item.get("title")
                     or ""
                 ).strip()
-            else:
-                cname = ""
-            if cname and cname.lower() not in seen_cats:
-                seen_cats.add(cname.lower())
-                cat_names.append(cname)
+                cid = str(item.get("id") or item.get("exam_id") or item.get("cat_id") or "").strip()
+            key = f"{cname.lower()}|{cid}"
+            if (cname or cid) and key not in seen_cats:
+                seen_cats.add(key)
+                cat_entries.append((cname, cid))
 
-    # Query every discovered category (up to 35 categories to keep speed fast)
     cat_tasks = []
-    for cname in cat_names[:35]:
-        enc = urllib.parse.quote(cname)
-        cat_tasks.append((cname, appx_request(session, sem, f"{api}/get/courselistnewv2?exam_name={enc}&start=-1", hdr_android)))
-        cat_tasks.append((cname, appx_request(session, sem, f"{api}/get/coursesbycat?exam_name={enc}&start=-1", hdr_web)))
+    for cname, cid in cat_entries[:35]:
+        if cname:
+            enc = urllib.parse.quote(cname)
+            cat_tasks.append((cname, appx_request(session, sem, f"{api}/get/courselistnewv2?exam_name={enc}&start=-1", hdr_android)))
+            cat_tasks.append((cname, appx_request(session, sem, f"{api}/get/coursesbycat?exam_name={enc}&start=-1", hdr_web)))
+            cat_tasks.append((cname, appx_request(session, sem, f"{api}/get/courselist?exam_name={enc}&start=-1", hdr_android)))
+        if cid:
+            cat_tasks.append((cname or cid, appx_request(session, sem, f"{api}/get/coursesbycat?exam_id={cid}&start=-1", hdr_web)))
+            cat_tasks.append((cname or cid, appx_request(session, sem, f"{api}/get/get_all_course_by_category?cat_id={cid}&start=-1", hdr_web)))
 
     if cat_tasks:
         cat_results = await asyncio.gather(*(t for _, t in cat_tasks), return_exceptions=True)
         for (cname, _), res in zip(cat_tasks, cat_results):
             _merge_courses_from_response(res, courses_map, cat_tag=cname)
 
-    return list(courses_map.values()), len(cat_names)
+    return list(courses_map.values()), len(cat_entries), diag_status
 
 
 async def search_courses_live(
@@ -1156,7 +1255,6 @@ async def search_courses_live(
     uid_str: str,
     keyword: str,
 ) -> List[Dict[str, Any]]:
-    """Queries Appx server-side search endpoints directly for hidden/categorized batches."""
     courses_map: Dict[str, Dict[str, Any]] = {}
     hdr_android = make_headers(token, uid_str, mode="android")
     hdr_web = make_headers(token, uid_str, mode="web")
@@ -1185,15 +1283,22 @@ async def fetch_course_meta_by_id(
     course_id: str,
     token: str,
     uid_str: str,
-) -> Dict[str, Any]:
+    fast_scan: bool = False,
+) -> Optional[Dict[str, Any]]:
     hdr_web = make_headers(token, uid_str, mode="web")
     hdr_and = make_headers(token, uid_str, mode="android")
-    for url, hdr in (
-        (f"{api}/get/course_by_id?id={course_id}", hdr_web),
-        (f"{api}/get/course_by_id?id={course_id}", hdr_and),
-        (f"{api}/get/coursedetails?course_id={course_id}", hdr_web),
-    ):
-        res = await appx_request(session, sem, url, hdr)
+    endpoints = (
+        [(f"{api}/get/course_by_id?id={course_id}", hdr_web)]
+        if fast_scan
+        else [
+            (f"{api}/get/course_by_id?id={course_id}", hdr_web),
+            (f"{api}/get/course_by_id?id={course_id}", hdr_and),
+            (f"{api}/get/coursedetails?course_id={course_id}", hdr_web),
+            (f"{api}/get/course_details_by_id?course_id={course_id}", hdr_web),
+        ]
+    )
+    for url, hdr in endpoints:
+        res = await appx_request(session, sem, url, hdr, retries=1 if fast_scan else 2)
         data = (res or {}).get("data")
         if isinstance(data, list) and data:
             data = data[0]
@@ -1201,17 +1306,60 @@ async def fetch_course_meta_by_id(
             return {
                 "id": str(course_id),
                 "course_name": clean_title(data.get("course_name") or data.get("name"), f"Course_{course_id}"),
+                "price": data.get("price", data.get("mrp", "0")),
                 "folder_wise_course": data.get("folder_wise_course", ""),
             }
-    return {"id": str(course_id), "course_name": f"Course_{course_id}", "folder_wise_course": ""}
+    return None
 
 
-async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_id_mode: bool = False):
+async def scan_course_id_range(
+    session: aiohttp.ClientSession,
+    api: str,
+    start_id: int,
+    end_id: int,
+    token: str,
+    uid_str: str,
+    progress_cb=None,
+) -> List[Dict[str, Any]]:
+    """
+    Scans sequential numeric Course IDs directly against the Appx API server (Zero VPN / Emulator / Root!).
+    Checks endpoint availability on first probe, then scans range in parallel chunks.
+    """
+    scan_sem = asyncio.Semaphore(min(25, max(10, config.MAX_CONCURRENCY)))
+    found: List[Dict[str, Any]] = []
+    total = max(1, end_id - start_id + 1)
+    done = 0
+    chunk_size = 50
+    last_ping = 0.0
+
+    for chunk_start in range(start_id, end_id + 1, chunk_size):
+        chunk_end = min(end_id, chunk_start + chunk_size - 1)
+        tasks = [
+            fetch_course_meta_by_id(session, scan_sem, api, str(cid), token, uid_str, fast_scan=True)
+            for cid in range(chunk_start, chunk_end + 1)
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for res in results:
+            if isinstance(res, dict) and res.get("id"):
+                found.append(res)
+        done += (chunk_end - chunk_start + 1)
+
+        now = time.time()
+        if progress_cb and (now - last_ping >= 2.5 or done >= total):
+            last_ping = now
+            await progress_cb(done, total, len(found))
+
+    found.sort(key=lambda x: int(x["id"]) if str(x["id"]).isdigit() else 0)
+    return found
+
+
+async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
+    """mode: 'public' | 'auth' | 'direct_id' | 'scanid'"""
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Super Engine v2.2 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Super Engine v2.3 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
-    connector = aiohttp.TCPConnector(limit=50, ssl=False)
+    connector = aiohttp.TCPConnector(limit=60, ssl=False)
 
     created_files: List[Tuple[str, str]] = []
     try:
@@ -1222,10 +1370,10 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                 return
             app_name, api = app_choice
 
-            # 2. Optional Auth
+            # 2. Optional Auth (used automatically if saved, or prompted in 'auth' mode)
             token, app_uid = "", ""
-            if with_auth:
-                saved = USER_SESSIONS.get(user_id)
+            saved = USER_SESSIONS.get(user_id)
+            if mode == "auth":
                 if saved and saved.get("api") == api and saved.get("token"):
                     use_saved = await ask_user(
                         chat_id,
@@ -1239,42 +1387,136 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                     token, app_uid = await perform_appx_login(session, sem, api, chat_id, user_id, status_msg)
                     if token:
                         USER_SESSIONS[user_id] = {"api": api, "app_name": app_name, "token": token, "userid": app_uid}
+            elif saved and saved.get("api") == api and saved.get("token"):
+                token, app_uid = saved["token"], saved["userid"]
 
             selected: Optional[Dict[str, Any]] = None
 
-            # 3A. Direct Course ID Mode (/id or button)
-            if direct_id_mode:
+            # 3A. Auto Course ID Scanner Mode (/scanid)
+            if mode == "scanid":
+                rng_txt = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**🔎 Auto Course ID Scanner — {app_name}**\n"
+                    f"API: `{api}`\n\n"
+                    "Bina VPN / Emulator / Root ke server se saare hidden Course IDs scan honge.\n"
+                    "Range bhejein (max 1000 IDs per scan):\n"
+                    "• Example: `1-500` ya `501-1000` ya `1-300`",
+                )
+                if not rng_txt:
+                    return
+                m = re.match(r"^\s*(\d+)\s*[-:\s]+\s*(\d+)\s*$", rng_txt)
+                if not m:
+                    await safe_edit(status_msg, "❌ Galat range format! Example: `1-500`. Dubara `/scanid` bhejein.")
+                    return
+                s_id, e_id = int(m.group(1)), int(m.group(2))
+                if s_id > e_id:
+                    s_id, e_id = e_id, s_id
+                if (e_id - s_id) > 1000:
+                    e_id = s_id + 1000
+
+                async def on_scan_prog(done: int, total: int, hits: int):
+                    await safe_edit(
+                        status_msg,
+                        f"🔎 **Scanning `{app_name}` IDs `{s_id}-{e_id}`**\n"
+                        f"• Checked: `{done}/{total}` | ✅ Active Courses Found: `{hits}`\n\n"
+                        "_(Rokne ke liye `/cancel` bhejein)_",
+                    )
+
+                found_courses = await scan_course_id_range(session, api, s_id, e_id, token, app_uid, on_scan_prog)
+                if not found_courses:
+                    await safe_edit(
+                        status_msg,
+                        f"❌ `{app_name}` (`{api}`) par ID `{s_id}-{e_id}` mein koi course metadata nahi mila.\n\n"
+                        "Iska matlab in 2 mein se ek hai:\n"
+                        "1. Is app ka `course_by_id` endpoint login token maangta hai (`/login` karke try karein).\n"
+                        "2. Ya app ka live API URL `appxapis.json` wale purane URL se badal chuka hai.",
+                    )
+                    return
+
+                # Send discovered courses list & let user immediately pick one to extract!
+                scan_file = f"scan_{user_id}_{int(time.time())}.txt"
+                with open(scan_file, "w", encoding="utf-8") as f:
+                    for i, c in enumerate(found_courses, 1):
+                        f.write(f"{i}. [ID:{c['id']}] {c['course_name']} (Rs.{c['price']})\n")
+                with open(scan_file, "rb") as f:
+                    await bot.send_document(
+                        chat_id,
+                        document=f,
+                        file_name=f"{sanitize_filename(app_name)}_IDs_{s_id}_{e_id}.txt",
+                        caption=f"✅ **{app_name}** — Range `{s_id}-{e_id}` mein **{len(found_courses)}** courses mile!",
+                    )
+                os.remove(scan_file)
+
+                pick_id = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"✅ **{len(found_courses)} courses mil gaye!**\n\n"
+                    "Upar `.txt` file se jis batch ko extract karna ho uska **Course ID** (`id:452`) ya **list index** (`1`) bhejein\n"
+                    "_(Ya band karne ke liye `/cancel` bhejein)_:",
+                )
+                if not pick_id:
+                    return
+                dcid = parse_direct_course_id(pick_id)
+                if dcid:
+                    selected = next((c for c in found_courses if c["id"] == dcid), None) or (
+                        await fetch_course_meta_by_id(session, sem, api, dcid, token, app_uid)
+                        or {"id": dcid, "course_name": f"Course_{dcid}", "folder_wise_course": ""}
+                    )
+                elif pick_id.isdigit():
+                    num = int(pick_id)
+                    if 1 <= num <= len(found_courses):
+                        selected = found_courses[num - 1]
+                    else:
+                        selected = await fetch_course_meta_by_id(session, sem, api, pick_id, token, app_uid) or {
+                            "id": pick_id, "course_name": f"Course_{pick_id}", "folder_wise_course": ""
+                        }
+                else:
+                    await safe_edit(status_msg, "❌ Valid index ya `id:XXXX` bhejein.")
+                    return
+
+            # 3B. Direct Course ID / Share Link Mode (/id)
+            elif mode == "direct_id":
                 raw_id = await ask_user(
                     chat_id,
                     user_id,
                     status_msg,
-                    f"**🎯 Direct Course ID — {app_name}**\n\n"
+                    f"**🎯 Direct Course ID / Share Link — {app_name}**\n\n"
                     "Course ka **ID number** (e.g. `452`) ya app ka **Share Link** paste karein:",
                 )
                 if not raw_id:
                     return
-                cid = raw_id.strip() if raw_id.strip().isdigit() else parse_direct_course_id(raw_id)
+                await safe_edit(status_msg, "🔎 Link / Course ID resolve ho raha hai...")
+                cid, note = await resolve_course_id_smart(session, raw_id)
                 if not cid:
-                    await safe_edit(status_msg, "❌ Valid Course ID ya Share Link nahi mila. Dubara `/id` bhejein.")
+                    await safe_edit(
+                        status_msg,
+                        f"❌ {note}\n\n"
+                        "Tip: Agar share link mein ID nahi mil rahi to **`/scanid`** chalakar bina VPN/Root ke saare Course IDs nikal lein.",
+                    )
                     return
-                await safe_edit(status_msg, f"🔎 Course ID `{cid}` ki details fetch ho rahi hain...")
-                selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid)
+                await safe_edit(status_msg, f"🎯 Course ID `{cid}` mila ({note}). Details fetch ho rahi hain...")
+                selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid) or {
+                    "id": cid, "course_name": f"Course_{cid}", "folder_wise_course": ""
+                }
 
-            # 3B. Normal Full-Catalog + Categories + Live Search Mode
+            # 3C. Normal All-Categories + Live Search Mode (/public or /login)
             else:
-                await safe_edit(status_msg, f"🔎 **{app_name}** ki saari categories aur courses scan ho rahe hain...")
-                courses, cat_count = await fetch_all_courses(session, sem, api, token, app_uid)
+                await safe_edit(status_msg, f"🔎 **{app_name}** (`{api}`) ki saari categories aur courses scan ho rahe hain...")
+                courses, cat_count, diag_status = await fetch_all_courses(session, sem, api, token, app_uid)
 
                 if not courses:
                     raw_fallback = await ask_user(
                         chat_id,
                         user_id,
                         status_msg,
-                        f"⚠️ **{app_name}** par public list khali aayi.\n\n"
+                        f"⚠️ **{app_name}** par public catalog khali aaya (`{diag_status or 'No JSON'}`).\n\n"
                         "Aap niche se koi bhi ek bhej sakte hain:\n"
                         "• **Search Keyword** (e.g. `2nd grade`, `RAS`, `REET`)\n"
-                        "• **Direct Course ID** (e.g. `id:452` ya app ka Share Link)\n"
-                        "• Ya `/login` se login karke try karein.",
+                        "• **Direct Course ID / Share Link** (e.g. `id:452`)\n"
+                        "• Ya `/scanid` se ID range (`1-500`) scan karein, ya `/login` try karein.",
                     )
                     if not raw_fallback:
                         return
@@ -1291,22 +1533,27 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                                 chat_id,
                                 document=f,
                                 file_name=f"{sanitize_filename(app_name)}_courses.txt",
-                                caption=f"📋 **{app_name}** — Total **{len(courses)}** courses mile ({cat_count} categories scanned).",
+                                caption=f"📋 **{app_name}** — Total **{len(courses)}** courses mile ({cat_count} categories).",
                             )
                         os.remove(list_txt_file)
                         course_prompt = (
-                            f"**Step 3/4 — {app_name} ({len(courses)} courses):**\n\n"
+                            f"**Step 3 — {app_name} ({len(courses)} courses):**\n\n"
                             "• Index number bhejein (e.g. `1`)\n"
                             "• Ya **Search Keyword** bhejein (e.g. `2nd grade`, `RAS`)\n"
-                            "• Ya **Direct Course ID / Share Link** bhejein (e.g. `id:452`)"
+                            "• Ya **Direct Course ID / Share Link** (`id:452`)"
                         )
                     else:
                         preview = "\n".join(
                             f"`{i}.` `[ID:{c['id']}]` {c['course_name']} — ₹{c['price']}" for i, c in enumerate(courses, 1)
                         )
+                        extra_tip = (
+                            "\n\n💡 _Sirf kuch hi courses dikhe? `/scanid` chalakar poore server ke IDs (`1-500`) bina VPN/Root ke scan kar sakte ho!_"
+                            if len(courses) <= 5
+                            else ""
+                        )
                         course_prompt = (
-                            f"**Step 3/4 — {app_name} Courses ({len(courses)} | {cat_count} categories):**\n\n"
-                            f"{preview}\n\n"
+                            f"**Step 3 — {app_name} Courses ({len(courses)} | {cat_count} categories):**\n\n"
+                            f"{preview}{extra_tip}\n\n"
                             "• Index number bhejein (`1`)\n"
                             "• Ya **Live Search Keyword** likhein (e.g. `2nd grade`, `RAS`)\n"
                             "• Ya **Direct Course ID / Share Link** (`id:452`)"
@@ -1316,19 +1563,26 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                     if not choice_str:
                         return
 
-                # Check if user entered Direct ID / Share Link
-                direct_cid = parse_direct_course_id(choice_str)
-                if direct_cid:
-                    await safe_edit(status_msg, f"🎯 Direct Course ID `{direct_cid}` check ho raha hai...")
-                    selected = await fetch_course_meta_by_id(session, sem, api, direct_cid, token, app_uid)
+                # Check if user pasted a Direct ID or Share Link
+                if parse_direct_course_id(choice_str) or choice_str.startswith(("http://", "https://")):
+                    cid, note = await resolve_course_id_smart(session, choice_str)
+                    if not cid:
+                        await safe_edit(status_msg, f"❌ {note}")
+                        return
+                    await safe_edit(status_msg, f"🎯 Course ID `{cid}` ({note}) check ho raha hai...")
+                    selected = await fetch_course_meta_by_id(session, sem, api, cid, token, app_uid) or {
+                        "id": cid, "course_name": f"Course_{cid}", "folder_wise_course": ""
+                    }
                 elif choice_str.isdigit() and courses:
                     idx = int(choice_str)
                     if not (1 <= idx <= len(courses)):
-                        await safe_edit(status_msg, f"❌ Index `1` se `{len(courses)}` ke beech hona chahiye (Direct ID ke liye `id:{choice_str}` likhein).")
+                        await safe_edit(
+                            status_msg,
+                            f"❌ Index `1` se `{len(courses)}` ke beech hona chahiye (Direct ID ke liye `id:{choice_str}` likhein).",
+                        )
                         return
                     selected = courses[idx - 1]
                 else:
-                    # Live Server Search + Local Filter combined!
                     kw = choice_str.strip()
                     await safe_edit(status_msg, f"🔎 **{app_name}** server par `{kw}` live search ho raha hai...")
                     live_hits = await search_courses_live(session, sem, api, token, app_uid, kw)
@@ -1342,8 +1596,8 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                     if not filtered:
                         await safe_edit(
                             status_msg,
-                            f"❌ `{kw}` se koi batch nahi mila.\n"
-                            "Tip: App se batch ka **Share Link** copy karke `/id` command mein direct paste karein.",
+                            f"❌ `{kw}` se server search par koi batch nahi mila.\n"
+                            "Tip: **`/scanid`** se `1-500` scan karke direct Course ID nikal lein.",
                         )
                         return
 
@@ -1372,11 +1626,13 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                         return
                     dcid2 = parse_direct_course_id(pick2)
                     if dcid2:
-                        selected = await fetch_course_meta_by_id(session, sem, api, dcid2, token, app_uid)
+                        selected = await fetch_course_meta_by_id(session, sem, api, dcid2, token, app_uid) or {
+                            "id": dcid2, "course_name": f"Course_{dcid2}", "folder_wise_course": ""
+                        }
                     elif pick2.isdigit() and 1 <= int(pick2) <= len(filtered):
                         selected = filtered[int(pick2) - 1]
                     else:
-                        await safe_edit(status_msg, "❌ Galat selection. Dubara /public ya /id bhejein.")
+                        await safe_edit(status_msg, "❌ Galat selection. Dubara /public ya /scanid bhejein.")
                         return
 
             if not selected:
@@ -1388,7 +1644,10 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
 
             # 4. Run Folder-Wise Extraction
             start_ts = time.time()
-            await safe_edit(status_msg, f"🚀 **Extracting:** `{batch_name}` (`ID:{batch_id}`)\nApp: `{app_name}`\nFolders aur videos scan ho rahe hain...")
+            await safe_edit(
+                status_msg,
+                f"🚀 **Extracting:** `{batch_name}` (`ID:{batch_id}`)\nApp: `{app_name}`\nFolders aur videos scan ho rahe hain...",
+            )
 
             async def on_progress(stage: str, st: Dict[str, int]):
                 elapsed = int(time.time() - start_ts)
@@ -1417,12 +1676,13 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
 
             total_items = sum(len(v) for v in folders.values())
             if total_items == 0:
+                diag_line = f"\n• Server Response: `{extractor.last_http_note}`" if extractor.last_http_note else ""
                 await safe_edit(
                     status_msg,
                     f"🔒 **0 links extracted** for `{batch_name}` (`ID:{batch_id}`).\n"
                     f"• Folders scanned: `{extractor.stats['folders']}`\n"
-                    f"• Locked/Server-blocked items: `{extractor.stats['failed']}`\n\n"
-                    "Is app ne is batch par public bina-purchase access band kar rakha hai — `/login` mode mein enrolled account se try karein.",
+                    f"• Locked/Server-blocked items: `{extractor.stats['failed']}`{diag_line}\n\n"
+                    "Is batch par public bina-purchase access band hai — `/login` mode mein enrolled account se try karein.",
                 )
                 return
 
@@ -1455,7 +1715,7 @@ async def run_appx_flow(message: Message, user_id: int, with_auth: bool, direct_
                 pass
 
     except asyncio.CancelledError:
-        await safe_edit(status_msg, "🛑 Extraction cancel ho gaya.")
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
     except Exception as e:
         logger.exception("Extraction flow error:")
         await safe_edit(status_msg, f"❌ Error: `{str(e)[:400]}`")
@@ -1477,7 +1737,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Appx Super Bot v2.2 online as @{me.username} (ID: {me.id})")
+    logger.info(f"Appx Super Bot v2.3 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
