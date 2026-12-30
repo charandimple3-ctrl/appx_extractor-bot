@@ -1,5 +1,5 @@
 """
-Universal Coaching Auto-Extractor Bot v3.1 (God-Level APK Deep-Sniffer + Multi-Key AES + 4-Layer Fallback)
+Universal Coaching Auto-Extractor Bot v3.2 (Live Telemetry + Self-Healing Engine + Fast HTTPS APK Bypass)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -74,7 +74,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAutoExtractor-v3.1",
+        "service": "UniversalAutoExtractor-v3.2",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -1733,6 +1733,434 @@ function filterAll(){{
     return created_files
 
 
+
+# ============================================================
+# LIVE TELEMETRY & SELF-HEALING AUTO-RECOVERY ENGINE (v3.2)
+# ============================================================
+USER_TELEMETRY: Dict[int, Dict[str, Any]] = {}
+
+
+def make_progress_bar(pct: float, width: int = 10) -> str:
+    pct = max(0.0, min(100.0, pct))
+    filled = int(round((pct / 100.0) * width))
+    return "█" * filled + "░" * (width - filled)
+
+
+def clean_app_name_from_filename(fname: str) -> str:
+    """Turns 'Kalam Academy (1) (1).apk' -> 'Kalam Academy'."""
+    base = os.path.splitext(os.path.basename(fname or "App"))[0]
+    base = re.sub(r"\(\s*\d+\s*\)", " ", base)
+    base = re.sub(r"(?:^|[\s_-])v?\d+(?:\.\d+)+(?=$|[\s_-])", " ", base, flags=re.IGNORECASE)
+    base = re.sub(r"[\[\]_.-]+", " ", base)
+    base = re.sub(r"\b(?:base|signed|release|debug|apkpure|mod|apk|xapk|apks)\b", " ", base, flags=re.IGNORECASE)
+    base = re.sub(r"\s+", " ", base).strip()
+    return base or "App"
+
+
+class LiveTracker:
+    """
+    Keeps the user 100% informed at every second:
+    - Exact current step & progress bar
+    - Rolling live activity + Auto-Heal log (last 4 entries)
+    - Accessible globally via /status
+    """
+
+    def __init__(self, user_id: int, status_msg: Message, title: str = "Auto-Engine"):
+        self.user_id = user_id
+        self.msg = status_msg
+        self.title = title
+        self.stage = "Starting..."
+        self.detail = ""
+        self.pct: Optional[float] = None
+        self.started_at = time.time()
+        self.last_edit = 0.0
+        self.logs: List[str] = []
+        self.heals: int = 0
+        self._sync_global()
+
+    def _sync_global(self):
+        USER_TELEMETRY[self.user_id] = {
+            "title": self.title,
+            "stage": self.stage,
+            "detail": self.detail,
+            "pct": self.pct,
+            "started_at": self.started_at,
+            "updated_at": time.time(),
+            "heals": self.heals,
+            "logs": list(self.logs[-6:]),
+        }
+
+    def add_log(self, text: str, is_heal: bool = False):
+        ts = datetime.now().strftime("%H:%M:%S")
+        icon = "🔧" if is_heal else "•"
+        if is_heal:
+            self.heals += 1
+        self.logs.append(f"`{ts}` {icon} {text}")
+        if len(self.logs) > 8:
+            self.logs = self.logs[-8:]
+        self._sync_global()
+
+    def render(self) -> str:
+        elapsed = int(time.time() - self.started_at)
+        mins, secs = divmod(elapsed, 60)
+        t_str = f"{mins}m {secs}s" if mins else f"{secs}s"
+        lines = [
+            f"🤖 **{self.title}**  `⏱️ {t_str}`",
+            f"📍 **Stage:** {self.stage}",
+        ]
+        if self.pct is not None:
+            lines.append(f"`[{make_progress_bar(self.pct)}]` **{self.pct:.1f}%**")
+        if self.detail:
+            lines.append(self.detail)
+        if self.heals > 0:
+            lines.append(f"🛡️ **Auto-Healed Issues:** `{self.heals}`")
+        if self.logs:
+            lines.append("\n**📋 Live Activity:**")
+            lines.extend(self.logs[-4:])
+        lines.append("\n_(Live check: `/status` | Stop: `/cancel`)_")
+        return "\n".join(lines)
+
+    async def update(
+        self,
+        stage: Optional[str] = None,
+        detail: Optional[str] = None,
+        pct: Optional[float] = None,
+        log: Optional[str] = None,
+        is_heal: bool = False,
+        force: bool = False,
+    ):
+        if stage is not None:
+            self.stage = stage
+        if detail is not None:
+            self.detail = detail
+        if pct is not None:
+            self.pct = pct
+        if log:
+            self.add_log(log, is_heal=is_heal)
+        else:
+            self._sync_global()
+
+        now = time.time()
+        if force or (now - self.last_edit >= 2.8):
+            self.last_edit = now
+            await safe_edit(self.msg, self.render())
+
+
+def clear_stale_job(user_id: int) -> bool:
+    """Self-healing: automatically cleans up finished or dead/hung jobs (>15 min with no telemetry update)."""
+    task = ACTIVE_JOBS.get(user_id)
+    if not task:
+        return True
+    if task.done():
+        ACTIVE_JOBS.pop(user_id, None)
+        return True
+    tel = USER_TELEMETRY.get(user_id)
+    if tel and (time.time() - tel.get("updated_at", 0) > 15 * 60):
+        task.cancel()
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+        return True
+    return False
+
+
+async def download_http_apk_with_progress(
+    session: aiohttp.ClientSession,
+    url: str,
+    dest_path: str,
+    tracker: LiveTracker,
+    max_mb: float = 280.0,
+) -> Tuple[bool, str]:
+    """Downloads an APK/XAPK over plain HTTPS (20x faster than MTProto on Render 0.1 CPU)."""
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36",
+        "Accept": "*/*",
+    }
+    try:
+        async with session.get(url, headers=hdrs, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=180)) as resp:
+            if resp.status != 200:
+                return False, f"HTTP {resp.status}"
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            total_bytes = int(resp.headers.get("Content-Length") or 0)
+            if total_bytes > max_mb * 1024 * 1024:
+                return False, f"File > {int(max_mb)} MB"
+
+            downloaded = 0
+            t0 = time.time()
+            os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+            first_bytes = b""
+            with open(dest_path, "wb") as fp:
+                async for chunk in resp.content.iter_chunked(256 * 1024):
+                    if not chunk:
+                        continue
+                    if not first_bytes:
+                        first_bytes = chunk[:8]
+                        if not first_bytes.startswith(b"PK") and "html" in ctype:
+                            return False, "Direct APK nahi mila (HTML page aaya)"
+                    fp.write(chunk)
+                    downloaded += len(chunk)
+                    if downloaded > max_mb * 1024 * 1024:
+                        return False, f"File > {int(max_mb)} MB"
+                    dt = max(0.2, time.time() - t0)
+                    mb_done = downloaded / (1024 * 1024)
+                    mb_tot = total_bytes / (1024 * 1024) if total_bytes else 0.0
+                    spd = mb_done / dt
+                    pct = (downloaded / total_bytes * 100.0) if total_bytes else None
+                    det = (
+                        f"📥 `{mb_done:.1f} / {mb_tot:.1f} MB` • `{spd:.1f} MB/s` (Fast HTTPS)"
+                        if total_bytes
+                        else f"📥 `{mb_done:.1f} MB` • `{spd:.1f} MB/s` (Fast HTTPS)"
+                    )
+                    await tracker.update(stage="[Step 1/4] Fast HTTPS APK Download", detail=det, pct=pct)
+
+            if downloaded < 100 * 1024 or not first_bytes.startswith(b"PK"):
+                return False, "Valid APK/ZIP binary nahi mila"
+            return True, "OK"
+    except Exception as e:
+        return False, str(e)[:120]
+
+
+async def download_telegram_apk_self_healing(
+    session: aiohttp.ClientSession,
+    doc_msg: Message,
+    dest_path: str,
+    tracker: LiveTracker,
+    stall_timeout: int = 38,
+) -> Tuple[Optional[str], str]:
+    """
+    Self-Healing Telegram APK Downloader:
+    - Files <= 20 MB: Uses Bot API HTTPS getFile (bypasses Pyrogram MTProto & pyaes 0.1 CPU hang completely!)
+    - Files > 20 MB: Streams chunk-by-chunk with live progress bar + 38s Stall Watchdog.
+      If Render 0.1 CPU + pyaes stalls in upload.GetFile timeout loop, auto-aborts cleanly so Auto-Healer takes over!
+    """
+    doc = doc_msg.document
+    total_bytes = doc.file_size or 0
+    size_mb = total_bytes / (1024 * 1024)
+    os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+
+    # FAST PATH 1: Telegram Bot API HTTPS for <= 20 MB (Zero MTProto / Zero pyaes!)
+    if total_bytes and total_bytes <= 20 * 1024 * 1024:
+        await tracker.update(
+            stage="[Step 1/4] Fast Bot-API HTTPS Download",
+            detail=f"📦 Size: `{size_mb:.1f} MB` (Zero-Hang HTTPS path)",
+            pct=5.0,
+            log="Using fast HTTPS Bot API (<=20 MB)",
+            force=True,
+        )
+        try:
+            api_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/getFile?file_id={doc.file_id}"
+            async with session.get(api_url, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                js = await r.json(content_type=None)
+                fpath = ((js or {}).get("result") or {}).get("file_path")
+                if fpath:
+                    dl_url = f"https://api.telegram.org/file/bot{config.BOT_TOKEN}/{fpath}"
+                    ok, note = await download_http_apk_with_progress(session, dl_url, dest_path, tracker)
+                    if ok and os.path.exists(dest_path):
+                        return dest_path, "Bot API HTTPS"
+                    tracker.add_log(f"HTTPS fallback note ({note}) -> switching to MTProto", is_heal=True)
+        except Exception as e:
+            tracker.add_log(f"HTTPS path failed ({str(e)[:50]}) -> MTProto stream", is_heal=True)
+
+    # PATH 2: Chunked MTProto Stream with Live Progress + Stall Watchdog (NEVER hangs forever!)
+    await tracker.update(
+        stage="[Step 1/4] Telegram MTProto Download",
+        detail=f"📦 Size: `{size_mb:.1f} MB` • Stall Watchdog: `{stall_timeout}s` active",
+        pct=0.0,
+        log=f"Streaming {size_mb:.1f} MB APK from Telegram",
+        force=True,
+    )
+
+    progress_state = {"bytes": 0, "last_tick": time.time(), "started": time.time(), "stalled": False}
+
+    async def _stream_worker():
+        with open(dest_path, "wb") as fp:
+            async for chunk in bot.stream_media(doc_msg):
+                if not chunk:
+                    continue
+                fp.write(chunk)
+                progress_state["bytes"] += len(chunk)
+                progress_state["last_tick"] = time.time()
+                mb_done = progress_state["bytes"] / (1024 * 1024)
+                dt = max(0.2, time.time() - progress_state["started"])
+                spd = mb_done / dt
+                pct = (progress_state["bytes"] / total_bytes * 100.0) if total_bytes else None
+                await tracker.update(
+                    stage="[Step 1/4] Telegram MTProto Download",
+                    detail=f"📥 `{mb_done:.1f} / {size_mb:.1f} MB` • `{spd:.2f} MB/s`",
+                    pct=pct,
+                )
+                # Yield event loop so PingTask & heartbeats never starve on 0.1 CPU!
+                await asyncio.sleep(0.02)
+
+    dl_task = asyncio.create_task(_stream_worker())
+    try:
+        while not dl_task.done():
+            await asyncio.sleep(3.0)
+            idle_sec = time.time() - progress_state["last_tick"]
+            if idle_sec >= stall_timeout:
+                progress_state["stalled"] = True
+                dl_task.cancel()
+                try:
+                    await dl_task
+                except BaseException:
+                    pass
+                if os.path.exists(dest_path):
+                    try:
+                        os.remove(dest_path)
+                    except OSError:
+                        pass
+                return None, f"MTProto upload.GetFile stalled for {int(idle_sec)}s (Render 0.1 CPU + pyaes)"
+            if progress_state["bytes"] == 0:
+                await tracker.update(
+                    stage="[Step 1/4] Telegram MTProto Download",
+                    detail=f"⏳ Waiting for DC media chunk... (`{int(idle_sec)}s / {stall_timeout}s` auto-heal limit)",
+                    pct=0.0,
+                )
+
+        await dl_task
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 50 * 1024:
+            return dest_path, "MTProto Stream"
+        return None, "Downloaded file empty/incomplete"
+    except asyncio.CancelledError:
+        dl_task.cancel()
+        raise
+    except Exception as e:
+        dl_task.cancel()
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+        return None, f"MTProto error: {str(e)[:100]}"
+
+
+async def try_download_from_playstore_or_link(
+    session: aiohttp.ClientSession,
+    raw_url: str,
+    dest_path: str,
+    tracker: LiveTracker,
+) -> Tuple[Optional[str], Optional[str], str]:
+    """
+    Handles:
+    1. Google Drive file share link -> Direct HTTPS download
+    2. Direct .apk/.xapk/.apks URL -> Direct HTTPS download
+    3. Play Store link (play.google.com/store/apps/details?id=...) ->
+       Tries APKPure HTTPS APK mirror + scrapes Developer Website as backup!
+    Returns: (apk_path_or_None, dev_website_or_None, app_name_hint)
+    """
+    u = raw_url.strip()
+
+    # Case 1: Google Drive link
+    gd_m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?id=)([a-zA-Z0-9_-]{15,})", u)
+    if gd_m:
+        fid = gd_m.group(1)
+        direct_gd = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+        await tracker.update(
+            stage="[Step 1/4] Google Drive HTTPS Download",
+            detail="⚡ Direct HTTPS download (Zero MTProto hang)...",
+            log="Detected Google Drive link -> Fast HTTPS",
+            force=True,
+        )
+        ok, note = await download_http_apk_with_progress(session, direct_gd, dest_path, tracker)
+        if ok:
+            return dest_path, None, "DriveApp"
+        tracker.add_log(f"Drive download note: {note}", is_heal=True)
+        return None, None, "DriveApp"
+
+    # Case 2: Direct APK / XAPK / APKS URL
+    if re.search(r"\.(?:apk|xapk|apks)(?:\?|$)", u, re.IGNORECASE):
+        await tracker.update(
+            stage="[Step 1/4] Direct APK HTTPS Download",
+            detail="⚡ Downloading APK over HTTPS...",
+            log="Direct APK URL -> Fast HTTPS",
+            force=True,
+        )
+        ok, note = await download_http_apk_with_progress(session, u, dest_path, tracker)
+        guess = clean_app_name_from_filename(urllib.parse.urlparse(u).path)
+        return (dest_path if ok else None), None, guess
+
+    # Case 3: Google Play Store URL
+    ps_m = re.search(r"play\.google\.com/store/apps/details\?[^ \n]*id=([a-zA-Z0-9_.]+)", u)
+    if ps_m:
+        pkg = ps_m.group(1)
+        await tracker.update(
+            stage="[Step 1/4] Play Store Auto-Resolver",
+            detail=f"📦 Package: `{pkg}`\n⚡ Fast HTTPS APK + Developer Site check...",
+            log=f"Play Store package: {pkg}",
+            force=True,
+        )
+        for mirror_url in (
+            f"https://d.apkpure.net/b/APK/{pkg}?version=latest",
+            f"https://d.apkpure.net/b/XAPK/{pkg}?version=latest",
+        ):
+            ok, _ = await download_http_apk_with_progress(session, mirror_url, dest_path, tracker)
+            if ok:
+                return dest_path, None, pkg.split(".")[-1].title()
+
+        dev_site = None
+        app_title = pkg.split(".")[-1].title()
+        try:
+            async with session.get(
+                f"https://play.google.com/store/apps/details?id={pkg}&hl=en",
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0"},
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as resp:
+                body = await resp.text(errors="ignore")
+                tm = re.search(r"<title>([^<]+?)\s*-\s*Apps on Google Play</title>", body)
+                if tm:
+                    app_title = html.unescape(tm.group(1)).strip()
+                for wm in re.findall(r"https?://[a-zA-Z0-9._-]+(?:\.classx\.co\.in|\.courses\.store|\.appx\.co\.in|\.in|\.com|\.org)", body):
+                    host = (urllib.parse.urlparse(wm).hostname or "").lower()
+                    if not _is_ignored_host(host) and "play.google" not in host and "googleusercontent" not in host:
+                        dev_site = wm
+                        break
+        except Exception:
+            pass
+        return None, dev_site, app_title
+
+    return None, None, ""
+
+
+async def auto_resolve_by_app_name(
+    session: aiohttp.ClientSession,
+    app_name: str,
+    tracker: LiveTracker,
+) -> Dict[str, Any]:
+    """Builds high-probability Appx/ClassX/Classplus candidates from an app name and live-probes them."""
+    clean_name = clean_app_name_from_filename(app_name) if "." in app_name else app_name.strip()
+    matches = search_appx_apis(clean_name)
+    slug = re.sub(r"[^a-z0-9]", "", clean_name.lower())
+    first_word = re.sub(r"[^a-z0-9]", "", (clean_name.split()[0].lower() if clean_name.split() else ""))
+
+    cand_origins = [m["api"] for m in matches[:8]]
+    slugs_to_try = list(dict.fromkeys([s for s in (slug, first_word) if len(s) >= 3]))
+    for s in slugs_to_try:
+        cand_origins.extend([
+            f"https://{s}api.classx.co.in",
+            f"https://{s}api.akamai.net.in",
+            f"https://{s}api.appx.co.in",
+            f"https://{s}api.teachx.in",
+            f"https://{s}academyapi.classx.co.in",
+            f"https://{s}academyapi.akamai.net.in",
+            f"https://{s}classesapi.classx.co.in",
+            f"https://{s}classesapi.akamai.net.in",
+        ])
+
+    await tracker.update(
+        stage="[Step 3/4] Live API Server Probe",
+        detail=f"🔎 App: `{clean_name}` • Testing `{len(dict.fromkeys(cand_origins))}` endpoints...",
+        pct=75.0,
+        log=f"Auto-probing live APIs for '{clean_name}'",
+        force=True,
+    )
+    synth_scan = {
+        "origins": list(dict.fromkeys(cand_origins)),
+        "org_codes": [s for s in slugs_to_try if 3 <= len(s) <= 10],
+        "signals": {"appx": 2},
+        "framework": "Auto-Heal Name Probe",
+    }
+    return await probe_and_verify_discovery(session, synth_scan, fallback_name=clean_name)
+
+
 # ============================================================
 # TELEGRAM BOT (100% NATIVE PYROGRAM — IN-MEMORY SESSION SAFE)
 # ============================================================
@@ -1742,6 +2170,8 @@ bot = Client(
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
     in_memory=True,
+    sleep_threshold=30,
+    max_concurrent_transmissions=2,
 )
 
 
@@ -1818,11 +2248,11 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**🤖 Universal Coaching Auto-Extractor v3.1 (God-Level)**\n"
+        "**🤖 Universal Coaching Auto-Extractor v3.2 (Self-Healing)**\n"
         f"Status: {auth_status}\n\n"
-        "🔥 **Zero-Hassle Mode:** Kisi bhi coaching app ki **`.apk` / `.xapk` / `.apks`** file seedha is chat mein upload kar dein — "
-        "bot khud API URL / OrgCode nikal kar aapke Phone + OTP se login karega aur saare batches dikha dega!\n\n"
-        "• Commands: `/auto` | `/apps` | `/login` | `/public` | `/scanid` | `/id` | `/cancel`\n"
+        "🔥 **Zero-Hassle Mode:** Seedha **Play Store Link** (Sabse Fast!), **Direct APK / Drive Link**, ya **`.apk` file** yahan bhej dein — "
+        "bot live progress + auto-heal ke saath API URL / OrgCode nikal kar aapke Phone + OTP se login karega!\n\n"
+        "• Commands: `/auto` | `/status` | `/apps` | `/login` | `/public` | `/scanid` | `/id` | `/cancel`\n"
         "• Supports: **Appx / ClassX / Akamai / TeachX** + **Classplus**",
         reply_markup=kb,
     )
@@ -1834,8 +2264,8 @@ async def direct_cmd(client: Client, message: Message):
     if not is_authorized(uid):
         await message.reply_text("🔒 Aap is bot ke authorized user nahi hain.")
         return
-    if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
-        await message.reply_text("⚠️ Ek task pehle se chal raha hai! Rokne ke liye `/cancel` bhejein.")
+    if not clear_stale_job(uid):
+        await message.reply_text("⚠️ Ek task chal raha hai! Live progress dekhne ke liye `/status` ya rokne ke liye `/cancel` bhejein.")
         return
     cmd = message.command[0].lower()
     if cmd == "auto":
@@ -1848,6 +2278,32 @@ async def direct_cmd(client: Client, message: Message):
     ACTIVE_JOBS[uid] = task
 
 
+@bot.on_message(filters.command(["status"]) & filters.private)
+async def status_cmd(client: Client, message: Message):
+    uid = message.from_user.id
+    if not is_authorized(uid):
+        return
+    running = not clear_stale_job(uid)
+    tel = USER_TELEMETRY.get(uid)
+    if not tel:
+        await message.reply_text("🟢 **Bot Ready & Idle.** Koi active task nahi chal raha hai.")
+        return
+    elapsed = int(time.time() - tel.get("started_at", time.time()))
+    idle = int(time.time() - tel.get("updated_at", time.time()))
+    state_lbl = "🟢 Running" if running else "⚪ Finished / Idle"
+    logs_str = "\n".join(tel.get("logs", [])[-5:]) or "• No recent logs"
+    await message.reply_text(
+        f"**📊 Live Bot Telemetry (`/status`)**\n"
+        f"• **State:** {state_lbl}\n"
+        f"• **Task:** `{tel.get('title')}`\n"
+        f"• **Stage:** {tel.get('stage')}\n"
+        f"• **Elapsed:** `{elapsed}s` (Last update `{idle}s` ago)\n"
+        f"• **Auto-Heals:** `{tel.get('heals', 0)}`\n\n"
+        f"**Recent Activity:**\n{logs_str}\n\n"
+        "_(Agar kuch atka lage to `/cancel` bhej kar turant reset kar sakte hain)_"
+    )
+
+
 @bot.on_message(filters.command(["cancel"]) & filters.private)
 async def cancel_cmd(client: Client, message: Message):
     uid = message.from_user.id
@@ -1857,7 +2313,7 @@ async def cancel_cmd(client: Client, message: Message):
     task = ACTIVE_JOBS.pop(uid, None)
     if task and not task.done():
         task.cancel()
-        await message.reply_text("🛑 Running task rok diya gaya.")
+        await message.reply_text("🛑 Running task rok diya gaya aur state clean ho gaya.")
     else:
         await message.reply_text("Koi active task nahi chal raha hai.")
 
@@ -1876,8 +2332,8 @@ async def menu_cb(client: Client, cq: CallbackQuery):
         if not is_authorized(uid):
             await cq.answer("Unauthorized user!", show_alert=True)
             return
-        if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
-            await cq.answer("Ek task pehle se chal raha hai! /cancel bhejein.", show_alert=True)
+        if not clear_stale_job(uid):
+            await cq.answer("Ek task chal raha hai! /status dekhein ya /cancel bhejein.", show_alert=True)
             return
 
         await cq.answer("Starting...")
@@ -1915,8 +2371,8 @@ async def apk_document_handler(client: Client, message: Message):
 
     if not is_apk_file:
         return
-    if uid in ACTIVE_JOBS and not ACTIVE_JOBS[uid].done():
-        await message.reply_text("⚠️ Ek task pehle se chal raha hai! Pehle `/cancel` bhejein.")
+    if not clear_stale_job(uid):
+        await message.reply_text("⚠️ Ek task chal raha hai! Live progress: `/status` | Stop: `/cancel`")
         return
 
     task = asyncio.create_task(run_universal_auto_flow(message, uid, initial_doc_msg=message))
@@ -1924,7 +2380,7 @@ async def apk_document_handler(client: Client, message: Message):
 
 
 @bot.on_message(
-    filters.private & filters.text & ~filters.command(["start", "help", "cancel", "auto", "apps", "public", "login", "id", "scanid"]),
+    filters.private & filters.text & ~filters.command(["start", "help", "status", "cancel", "auto", "apps", "public", "login", "id", "scanid"]),
     group=1,
 )
 async def user_input_router(client: Client, message: Message):
@@ -2317,7 +2773,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.1** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.2** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.2")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -2329,16 +2786,17 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect (Zero-Hassle Mode)**\n\n"
+                    "**🚀 Universal Auto-Detect v3.2 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
-                    "1️⃣ **App ki `.apk` / `.xapk` / `.apks` file** (Sabse Best — API URL + OrgCode khud nikalega!)\n"
-                    "2️⃣ **Coaching ki Website / Web Store link** (e.g. `https://xyz.courses.store` ya `https://xyz.classx.co.in`)\n"
-                    "3️⃣ **App ka naam** (e.g. `Kalam`, `Parmar`, `Rojgar`)\n\n"
-                    "_(Cancel ke liye `/cancel` bhejein)_",
+                    "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
+                    "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
+                    "3️⃣ **`.apk` / `.xapk` / `.apks` file** (Auto-Heal Stall Watchdog ke saath)\n"
+                    "4️⃣ **Coaching Website URL** ya **App ka naam** (`Kalam`, `Parmar`, `RWA`)\n\n"
+                    "_(Live check: `/status` | Cancel: `/cancel`)_",
                 )
                 input_msg = await wait_for_input(user_id, timeout=180)
                 if input_msg is None:
-                    await safe_edit(status_msg, "⏱️ Timeout! Dubara `/auto` ya koi `.apk` bhejein.")
+                    await safe_edit(status_msg, "⏱️ Timeout! Dubara `/auto` ya Play Store link / `.apk` bhejein.")
                     return
 
             raw_text = (input_msg.text or "").strip()
@@ -2348,81 +2806,124 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
 
             detected: Optional[Dict[str, Any]] = None
 
-            # CASE A: User uploaded an APK / XAPK / APKS file
+            # CASE A: User uploaded an APK / XAPK / APKS file directly in Telegram
             if input_msg.document:
                 doc = input_msg.document
                 fname = doc.file_name or "uploaded.apk"
+                clean_guess = clean_app_name_from_filename(fname)
                 size_mb = (doc.file_size or 0) / (1024 * 1024)
                 if size_mb > 300:
-                    await safe_edit(status_msg, f"❌ APK file bahut badi hai (`{size_mb:.1f} MB`, max 300 MB on Render free tier).")
+                    await safe_edit(status_msg, f"❌ APK bahut badi hai (`{size_mb:.1f} MB`, max 300 MB).")
                     return
 
-                await safe_edit(
-                    status_msg,
-                    f"📥 **`{fname}`** ({size_mb:.1f} MB) download ho rahi hai...\n"
-                    "_(Scan hone ke baad file turant delete ho jayegi)_",
+                dl_target = os.path.join("downloads", f"tmp_{user_id}_{int(time.time())}_{sanitize_filename(fname, 40)}")
+                tmp_apk_path, dl_note = await download_telegram_apk_self_healing(
+                    session, input_msg, dl_target, tracker, stall_timeout=38
                 )
-                dl_name = f"tmp_{user_id}_{int(time.time())}_{sanitize_filename(fname, 40)}"
-                tmp_apk_path = await bot.download_media(input_msg, file_name=dl_name)
-                if not tmp_apk_path or not os.path.exists(tmp_apk_path):
-                    await safe_edit(status_msg, "❌ APK download fail ho gaya. Dubara bhejein.")
-                    return
 
-                await safe_edit(
-                    status_msg,
-                    f"🔬 **`{fname}`** ka deep scan chal raha hai (DEX + resources.arsc + Base64/AES + Libs)...",
-                )
-                scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path)
-
-                # Immediately free disk space
                 if tmp_apk_path and os.path.exists(tmp_apk_path):
+                    await tracker.update(
+                        stage="[Step 2/4] Deep APK Binary Scan",
+                        detail=f"🔬 Scanning `{fname}` (DEX + resources.arsc + Base64/AES + Headers)...",
+                        pct=65.0,
+                        log=f"Downloaded via {dl_note}",
+                        force=True,
+                    )
+                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path)
+
                     try:
                         os.remove(tmp_apk_path)
                     except OSError:
                         pass
                     tmp_apk_path = None
 
-                await safe_edit(
-                    status_msg,
-                    f"🌐 **{len(scan['origins'])} domains** & **{len(scan['org_codes'])} org codes** mile ({scan['framework']}).\n"
-                    "Live API server verify kiya ja raha hai...",
-                )
-                guess_name = sanitize_filename(os.path.splitext(fname)[0], 35)
-                detected = await probe_and_verify_discovery(session, scan, fallback_name=guess_name)
+                    await tracker.update(
+                        stage="[Step 3/4] Live API Verification",
+                        detail=f"🌐 `{len(scan['origins'])}` domains • `{len(scan['org_codes'])}` org codes ({scan['framework']})",
+                        pct=85.0,
+                        log=f"Scanned {scan['files_scanned']} files ({scan['framework']})",
+                        force=True,
+                    )
+                    detected = await probe_and_verify_discovery(session, scan, fallback_name=clean_guess)
+                else:
+                    # SELF-HEAL! Telegram MTProto stalled on Render 0.1 CPU (pyaes) -> Auto-recover via Name Probe!
+                    await tracker.update(
+                        stage="[Auto-Heal] Recovering from Telegram Timeout",
+                        detail=f"⚡ Reason: `{dl_note}`\n🔄 Switching to Auto-Name + Live API Probe for **`{clean_guess}`**...",
+                        pct=50.0,
+                        log=f"Auto-Heal: MTProto stalled -> probing '{clean_guess}'",
+                        is_heal=True,
+                        force=True,
+                    )
+                    detected = await auto_resolve_by_app_name(session, clean_guess, tracker)
+                    if not detected.get("verified"):
+                        await safe_edit(
+                            status_msg,
+                            f"🛡️ **Auto-Heal Report (`{fname}`)**\n\n"
+                            f"• **Kya hua:** Render Free Tier (`0.1 CPU`) par 50+ MB Telegram APK download `upload.GetFile` timeout mein atak gaya.\n"
+                            f"• **Auto-Heal try kiya:** `{clean_guess}` naam se live Appx/Classplus servers probe kiye par direct match nahi mila.\n\n"
+                            "⚡ **3-Second Solution (Zero Hang):**\n"
+                            "Play Store se us app ka **Share Link** copy karke (ya APK Google Drive par daal kar link) **`/auto`** mein paste kar dein — "
+                            "bot plain HTTPS par 3 second mein download + scan kar lega!",
+                        )
+                        return
 
-            # CASE B: User sent a Website / Store URL
+            # CASE B: User sent a Play Store / Google Drive / Direct APK / Website URL
             elif raw_text.startswith(("http://", "https://")) or "." in raw_text:
-                await safe_edit(status_msg, f"🌐 `{raw_text}` sniff karke live API URL / OrgCode nikala ja raha hai...")
-                scan = await sniff_website_for_api(session, raw_text)
-                host_guess = urllib.parse.urlparse(raw_text if raw_text.startswith("http") else "https://" + raw_text).hostname or "WebApp"
-                detected = await probe_and_verify_discovery(session, scan, fallback_name=host_guess)
+                dl_target = os.path.join("downloads", f"url_{user_id}_{int(time.time())}.apk")
+                apk_from_url, dev_site, title_hint = await try_download_from_playstore_or_link(
+                    session, raw_text, dl_target, tracker
+                )
+                if apk_from_url and os.path.exists(apk_from_url):
+                    tmp_apk_path = apk_from_url
+                    await tracker.update(
+                        stage="[Step 2/4] Deep APK Binary Scan",
+                        detail="🔬 Scanning HTTPS-downloaded APK (DEX + resources + Headers + AES)...",
+                        pct=70.0,
+                        log="Fast HTTPS APK download complete",
+                        force=True,
+                    )
+                    scan = await asyncio.to_thread(inspect_apk_file_sync, tmp_apk_path)
+                    try:
+                        os.remove(tmp_apk_path)
+                    except OSError:
+                        pass
+                    tmp_apk_path = None
+                    await tracker.update(
+                        stage="[Step 3/4] Live API Verification",
+                        detail=f"🌐 `{len(scan['origins'])}` domains • `{len(scan['org_codes'])}` org codes",
+                        pct=88.0,
+                        log=f"Scanned {scan['files_scanned']} files ({scan['framework']})",
+                        force=True,
+                    )
+                    detected = await probe_and_verify_discovery(session, scan, fallback_name=title_hint or "AutoApp")
+                else:
+                    target_site = dev_site or raw_text
+                    await tracker.update(
+                        stage="[Step 2/4] Website & JS Bundle Sniffing",
+                        detail=f"🌐 Sniffing `{target_site[:65]}`...",
+                        pct=55.0,
+                        log=f"Sniffing website: {target_site[:40]}",
+                        force=True,
+                    )
+                    scan = await sniff_website_for_api(session, target_site)
+                    host_guess = title_hint or urllib.parse.urlparse(
+                        target_site if target_site.startswith("http") else "https://" + target_site
+                    ).hostname or "WebApp"
+                    detected = await probe_and_verify_discovery(session, scan, fallback_name=host_guess)
+                    if not detected.get("verified") and title_hint:
+                        tracker.add_log(f"Site probe empty -> auto-probing name '{title_hint}'", is_heal=True)
+                        detected = await auto_resolve_by_app_name(session, title_hint, tracker)
 
-            # CASE C: User typed an App Name (search appxapis.json + live domain guess probe)
+            # CASE C: User typed an App Name
             else:
-                await safe_edit(status_msg, f"🔎 `{raw_text}` search + live server probe chal raha hai...")
-                matches = search_appx_apis(raw_text)
-                slug = re.sub(r"[^a-z0-9]", "", raw_text.lower())
-                cand_origins = [m["api"] for m in matches[:6]] + [
-                    f"https://{slug}api.classx.co.in",
-                    f"https://{slug}api.akamai.net.in",
-                    f"https://{slug}api.appx.co.in",
-                    f"https://{slug}academyapi.classx.co.in",
-                    f"https://{slug}academyapi.akamai.net.in",
-                ]
-                synth_scan = {
-                    "origins": list(dict.fromkeys(cand_origins)),
-                    "org_codes": [slug] if 3 <= len(slug) <= 10 else [],
-                    "signals": {"appx": 2},
-                    "framework": "Name Lookup",
-                }
-                detected = await probe_and_verify_discovery(session, synth_scan, fallback_name=raw_text)
+                detected = await auto_resolve_by_app_name(session, raw_text, tracker)
 
             # Handle discovery outcome
             if not detected:
                 await safe_edit(status_msg, "❌ Auto-detect fail hua. Dubara `/auto` try karein.")
                 return
 
-            # If Classplus detected but orgCode not found in APK, ask user just once for orgCode
             if detected["platform"] == "classplus_need_orgcode":
                 oc = await ask_user(
                     chat_id,
@@ -2463,16 +2964,14 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                     f"• Framework: `{detected.get('framework')}`\n"
                     f"• Signals: `{sig_str}`\n\n"
                     f"**APK/Site se mile hue domains:**\n{cands_txt}\n\n"
-                    "Ye app standard Appx ya Classplus API par nahi chal rahi (ya iska backend completely custom/encrypted hai).\n"
-                    "Agar upar wale domains mein se koi Appx API hai to use copy karke `/login` mein direct paste karein.",
+                    "Ye app standard Appx ya Classplus API par nahi chal rahi (ya backend custom/encrypted hai).\n"
+                    "Agar upar wale domains mein se koi Appx API hai to copy karke `/login` mein paste karein.",
                 )
                 return
 
-            # Register any custom AES keys/IVs discovered inside the APK
             if detected.get("aes_keys") or detected.get("aes_ivs"):
                 register_extra_aes_keys(detected.get("aes_keys", []), detected.get("aes_ivs", []))
 
-            # Verified! Save full app profile (API + custom headers + AES keys)
             save_discovered_app({
                 "app_name": detected["app_name"],
                 "platform": detected["platform"],
@@ -2484,24 +2983,21 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                 "aes_ivs": detected.get("aes_ivs", []),
             })
 
+            await tracker.update(
+                stage="[Step 4/4] Verified -> Launching Login & Batches",
+                detail=f"✅ `{detected['app_name']}` ({detected['platform'].upper()})\n🌐 `{detected['api']}`",
+                pct=100.0,
+                log=f"Verified {detected['platform'].upper()} -> saved to /apps",
+                force=True,
+            )
+            await asyncio.sleep(1.2)
+
             if detected["platform"] == "classplus":
                 await continue_classplus_pipeline(
                     session, chat_id, user_id, status_msg,
                     detected["app_name"], detected["org_code"], detected["org_id"]
                 )
             else:
-                ch_note = f"\n• **Custom Headers:** `{detected['custom_headers']}`" if detected.get("custom_headers") else ""
-                ak_note = f"\n• **Custom AES Keys:** `{len(detected.get('aes_keys', []))}` auto-loaded" if detected.get("aes_keys") else ""
-                ep_note = f"\n• **APK Routes Found:** `{len(detected.get('endpoints', []))}`" if detected.get("endpoints") else ""
-                await safe_edit(
-                    status_msg,
-                    f"✅ **Auto-Detected & Verified (Appx/ClassX)!**\n"
-                    f"• **App:** `{detected['app_name']}`\n"
-                    f"• **Live API:** `{detected['api']}`{ch_note}{ak_note}{ep_note}\n"
-                    "• Saved to `/apps` (agali baar APK nahi dalni padegi!)\n\n"
-                    "Login screen load ho rahi hai (unpaid test ke liye `skip` likh sakte hain)...",
-                )
-                await asyncio.sleep(1.5)
                 await continue_appx_pipeline(
                     session, sem, chat_id, user_id, status_msg,
                     detected["app_name"], detected["api"], mode="auth",
@@ -2512,7 +3008,11 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
         await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
     except Exception as e:
         logger.exception("Auto flow error:")
-        await safe_edit(status_msg, f"❌ Error: `{str(e)[:400]}`")
+        await safe_edit(
+            status_msg,
+            f"❌ **Error aaya (Auto-Cleanup Done):** `{str(e)[:350]}`\n\n"
+            "Bot state automatically reset ho gaya hai — dubara `/auto` ya `/start` bhej sakte hain.",
+        )
     finally:
         ACTIVE_JOBS.pop(user_id, None)
         PENDING_INPUTS.pop(user_id, None)
@@ -3087,7 +3587,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.1 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.2 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -3116,7 +3616,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Universal Auto-Extractor Bot v3.1 online as @{me.username} (ID: {me.id})")
+    logger.info(f"Universal Auto-Extractor Bot v3.2 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
