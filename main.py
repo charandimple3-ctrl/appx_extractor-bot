@@ -11,6 +11,7 @@ Features:
 """
 
 import asyncio
+asyncio.set_event_loop(asyncio.new_event_loop())
 import base64
 import html
 import json
