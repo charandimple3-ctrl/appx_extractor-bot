@@ -9535,17 +9535,13 @@ async def run_github_hunter_flow(message: Message, user_id: int, topic_query: Op
                 ]
                 label = "Multi-Coaching Extractors"
             else:
-                raw_kws = [
-                    k.strip() for k in re.split(r"[\n,]+", pick)
-                    if k.strip() and k.strip() != "4"
-                ]
-                queries = [f"{k} -leech -uploader language:Python" for k in raw_kws[:25]]
-                label = f"Queue ({len(queries)} kw)" if len(queries) > 1 else (raw_kws[0] if raw_kws else pick.strip())
+                queries = [f"{pick.strip()} -leech -uploader language:Python"]
+                label = pick.strip()
         else:
-            queries = [topic_query] if isinstance(topic_query, str) else list(topic_query)
-            label = topic_query if isinstance(topic_query, str) else f"Queue ({len(queries)} kw)"
+            queries = [topic_query]
+            label = topic_query
 
-        await safe_edit(status_msg, f"🕵️ GitHub par **`{label}`** ke fresh repos hunt ho rahe hain (auto-wait on)...")
+        await safe_edit(status_msg, f"🕵️ GitHub par **`{label}`** ke fresh repos hunt ho rahe hain...")
 
         gh_headers = {
             "Accept": "application/vnd.github+json",
@@ -9555,49 +9551,38 @@ async def run_github_hunter_flow(message: Message, user_id: int, topic_query: Op
         seen_full: Set[str] = set()
 
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-            for q_idx, q in enumerate(queries, 1):
-                retried = False
-                while True:
-                    try:
-                        async with session.get(
-                            "https://api.github.com/search/repositories",
-                            params={"q": q, "sort": "updated", "order": "desc", "per_page": 10},
-                            headers=gh_headers,
-                            timeout=aiohttp.ClientTimeout(total=15),
-                        ) as r:
-                            if r.status in (403, 429) and not retried:
-                                retried = True
-                                await safe_edit(
-                                    status_msg,
-                                    f"⏳ Rate-limit (`{r.status}`) at query `{q_idx}/{len(queries)}` — 65s auto-wait...",
-                                )
-                                await asyncio.sleep(65)
-                                continue
-                            if r.status == 200:
-                                js = await r.json(content_type=None)
-                                for item in (js or {}).get("items") or []:
-                                    fn = item.get("full_name", "")
-                                    low_fn = fn.lower()
-                                    desc = str(item.get("description") or "").lower()
-                                    if not fn or fn in seen_full:
-                                        continue
-                                    if any(bad in low_fn or bad in desc for bad in ("leech", "uploader", "drm-bot", "drmbot")):
-                                        continue
-                                    if int(item.get("size") or 0) > 25000:
-                                        continue
-                                    seen_full.add(fn)
-                                    found_repos.append({
-                                        "full_name": fn,
-                                        "html_url": item.get("html_url", f"https://github.com/{fn}"),
-                                        "default_branch": item.get("default_branch") or "main",
-                                        "updated_at": str(item.get("updated_at") or "")[:10],
-                                    })
-                    except Exception as e:
-                        logger.debug(f"GitHub hunt query error: {e}")
-                    break
-
-                if q_idx < len(queries):
-                    await asyncio.sleep(7.5)  # ~8 req/min pace taaki queue bina rukhe chale
+            for q in queries:
+                try:
+                    async with session.get(
+                        "https://api.github.com/search/repositories",
+                        params={"q": q, "sort": "updated", "order": "desc", "per_page": 10},
+                        headers=gh_headers,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as r:
+                        if r.status == 403:
+                            await safe_edit(status_msg, "⚠️ GitHub public search rate-limit (10 req/min) hit hua — 1 minute baad dubara `/hunt` chalao.")
+                            return
+                        if r.status == 200:
+                            js = await r.json(content_type=None)
+                            for item in (js or {}).get("items") or []:
+                                fn = item.get("full_name", "")
+                                low_fn = fn.lower()
+                                desc = str(item.get("description") or "").lower()
+                                if not fn or fn in seen_full:
+                                    continue
+                                if any(bad in low_fn or bad in desc for bad in ("leech", "uploader", "drm-bot", "drmbot")):
+                                    continue
+                                if int(item.get("size") or 0) > 25000:  # skip >25 MB bloated repos
+                                    continue
+                                seen_full.add(fn)
+                                found_repos.append({
+                                    "full_name": fn,
+                                    "html_url": item.get("html_url", f"https://github.com/{fn}"),
+                                    "default_branch": item.get("default_branch") or "main",
+                                    "updated_at": str(item.get("updated_at") or "")[:10],
+                                })
+                except Exception as e:
+                    logger.debug(f"GitHub hunt query error: {e}")
 
             if not found_repos:
                 await safe_edit(status_msg, f"❌ `{label}` ke liye koi fresh non-leech repo nahi mili. Dusra keyword try karo.")
