@@ -1,5 +1,5 @@
 """
-All-in-One Universal Coaching Extractor & Deep APK X-Ray Bot v4.1 (Appx + Classplus + PW + Khan + CW + Exampur + Chandra + Utkarsh + Forwarder + Fixed X-Ray)
+All-in-One Universal Coaching Extractor v4.2 (PW/Classplus/Appx WITHOUT PURCHASE + Full Multi-Platform + Deep Binary X-Ray)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -76,7 +76,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAllInOneExtractor-v4.1",
+        "service": "UniversalAllInOneExtractor-v4.2",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -1606,6 +1606,12 @@ class AppxCourseExtractor:
         self.headers_noauth_web = strip_auth(self.headers)
         self.headers_noauth_and = strip_auth(self.headers_android)
         self.headers_guest_neg = dict(self.headers_noauth_and, **{"User-ID": "-1"})
+        self.headers_guest_jwt = make_headers(
+            "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpZCI6IjEwMTU1NTYyIiwiZW1haWwiOiJhbm9ueW1vdXNAZ21haWwuY29tIiwidGltZXN0YW1wIjoxNzQ1MDc5MzgyLCJ0ZW5hbnRUeXBlIjoidXNlciIsInRlbmFudE5hbWUiOiIiLCJ0ZW5hbnRJZCI6IiIsImRpc3Bvc2FibGUiOmZhbHNlfQ.EfwLhNtbzUVs1qRkMqc3P6ObkKSO0VYWKdAe6GmhdAg",
+            "10155562",
+            mode="web",
+            extra_headers=self.extra_headers,
+        )
         self.folder_wise_course = folder_wise_course
         self.sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
         self.progress_cb = progress_cb
@@ -1648,9 +1654,9 @@ class AppxCourseExtractor:
         full_url = f"{self.api}{path_and_query}"
         profiles = [self.headers, self.headers_android]
         if "Authorization" in self.headers:
-            profiles.extend([self.headers_noauth_web, self.headers_noauth_and, self.headers_guest_neg])
+            profiles.extend([self.headers_noauth_web, self.headers_noauth_and, self.headers_guest_neg, self.headers_guest_jwt])
         else:
-            profiles.append(self.headers_guest_neg)
+            profiles.extend([self.headers_guest_neg, self.headers_guest_jwt])
 
         last_res = None
         for hdr in profiles:
@@ -2143,6 +2149,8 @@ class ClassplusCourseExtractor:
                 tasks.append(self.crawl_folder(sub_id, sub_path))
             elif ctype == 2:
                 raw_u = it.get("url") or ""
+                if not raw_u and it.get("thumbnailUrl"):
+                    raw_u = reconstruct_cpwp_m3u8(str(it.get("thumbnailUrl") or ""))
                 if raw_u:
                     async def _handle_vid(fp=folder_path or self.course_name, t=title, u=raw_u):
                         final_u = await self.sign_video_url(u)
@@ -2182,7 +2190,7 @@ def make_pw_headers(token: str = "") -> Dict[str, str]:
         "Content-Type": "application/json",
         "client-id": "5eb393ee95fab7468a79d189",
         "client-type": "WEB",
-        "client-version": "2.1.0",
+        "client-version": "1910",
         "randomid": str(uuid.uuid4()),
         "Origin": "https://www.pw.live",
         "Referer": "https://www.pw.live/",
@@ -2236,7 +2244,7 @@ async def pw_login_flow(
                 "username": creds,
                 "otp": otp.strip(),
                 "client_id": "system-admin",
-                "client_secret": "my-secret",
+                "client_secret": "KjPXuAVfC5xbmgreETNMaL7z",
                 "grant_type": "password",
                 "organizationId": "5eb393ee95fab7468a79d189",
                 "latitude": "0",
@@ -2964,6 +2972,439 @@ def utkarsh_decrypt(enc: str) -> str:
         return ""
 
 
+
+# ============================================================
+# CLASSPLUS WITHOUT PURCHASE (/cpwp) — THUMBNAIL-TO-M3U8 ENGINE (from main_2.py)
+# ============================================================
+CPWP_GUEST_TOKEN = "eyJjb3Vyc2VJZCI6IjQ1NjY4NyIsInR1dG9ySWQiOm51bGwsIm9yZ0lkIjo0ODA2MTksImNhdGVnb3J5SWQiOm51bGx9"
+
+
+def make_cpwp_headers() -> Dict[str, str]:
+    return {
+        "accept-encoding": "gzip",
+        "accept-language": "EN",
+        "api-version": "35",
+        "app-version": "1.4.73.2",
+        "build-number": "35",
+        "connection": "Keep-Alive",
+        "content-type": "application/json",
+        "device-details": "Xiaomi_Redmi 7_SDK-32",
+        "device-id": "c28d3cb16bbdac01",
+        "host": "api.classplusapp.com",
+        "region": "IN",
+        "user-agent": "Mobile-Android",
+        "webengage-luid": "00000187-6fe4-5d41-a530-26186858be4c",
+    }
+
+
+def reconstruct_cpwp_m3u8(url_val: str) -> str:
+    """
+    Reconstructs playable .m3u8 master/playlist URLs from locked Classplus thumbnailUrl
+    across all 8 Classplus/Testbook/Tencent/DRM CDN patterns (from PwCpAppxTxtExtractor).
+    """
+    if not url_val or not isinstance(url_val, str):
+        return ""
+    u = url_val.strip()
+    if not u:
+        return ""
+    try:
+        if "media-cdn.classplusapp.com/tencent/" in u:
+            return u.rsplit("/", 1)[0] + "/master.m3u8"
+        if "media-cdn.classplusapp.com" in u and u.endswith(".jpg"):
+            parts = u.split("/")
+            if len(parts) >= 3:
+                return f"https://media-cdn.classplusapp.com/alisg-cdn-a.classplusapp.com/{parts[-3]}/master.m3u8"
+        if "tencdn.classplusapp.com" in u and u.endswith(".jpg"):
+            parts = u.split("/")
+            if len(parts) >= 2:
+                return f"https://media-cdn.classplusapp.com/tencent/{parts[-2]}/master.m3u8"
+        if "4b06bf8d61c41f8310af9b2624459378203740932b456b07fcf817b737fbae27" in u and u.endswith(".jpeg"):
+            vid_part = u.split("/")[-1].split(".")[0]
+            return f"https://media-cdn.classplusapp.com/alisg-cdn-a.classplusapp.com/b08bad9ff8d969639b2e43d5769342cc62b510c4345d2f7f153bec53be84fe35/{vid_part}/master.m3u8"
+        if "cpvideocdn.testbook.com" in u and u.endswith(".png"):
+            m = re.search(r"/streams/([a-f0-9]{24})/", u)
+            vid_id = m.group(1) if m else u.split("/")[-2]
+            return f"https://cpvod.testbook.com/{vid_id}/playlist.m3u8"
+        if "media-cdn.classplusapp.com/drm/" in u and u.endswith(".png"):
+            parts = u.split("/")
+            if len(parts) >= 3:
+                return f"https://media-cdn.classplusapp.com/drm/{parts[-3]}/playlist.m3u8"
+        if "https://media-cdn.classplusapp.com" in u and any(k in u for k in ("cc/", "lc/", "uc/", "dy/")) and u.endswith(".png"):
+            return u.replace("thumbnail.png", "master.m3u8")
+        if "https://tb-video.classplusapp.com" in u and u.endswith(".jpg"):
+            vid_id = u.split("/")[-1].split(".")[0]
+            return f"https://tb-video.classplusapp.com/{vid_id}/master.m3u8"
+    except Exception:
+        pass
+    return u
+
+
+class ClassplusUnpaidExtractor:
+    """
+    Classplus Without Purchase Extractor (`cpwp` upgraded for v4.2):
+    - Crawls preview content recursively using Batch Hash (`Batch_Token`) while keeping clean folder hierarchy.
+    - Reconstructs locked video `.m3u8` URLs from `thumbnailUrl` using all 8 CDN rules.
+    - Verifies & signs via `jw-signed-url` (guest token + optional saved user token).
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        batch_hash: str,
+        course_name: str,
+        user_token: str = "",
+        progress_cb=None,
+    ):
+        self.session = session
+        self.batch_hash = batch_hash
+        self.course_name = course_name
+        self.headers = make_cpwp_headers()
+        self.sign_tokens = [t for t in (user_token.strip(), CPWP_GUEST_TOKEN) if t]
+        self.sem = asyncio.Semaphore(min(15, config.MAX_CONCURRENCY))
+        self.progress_cb = progress_cb
+        self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        self.seen_urls: Set[str] = set()
+        self.stats = {"folders": 0, "videos": 0, "pdfs": 0, "images": 0, "failed": 0}
+        self._last_progress = 0.0
+
+    async def notify(self, stage: str):
+        if self.progress_cb and (time.time() - self._last_progress >= 2.8):
+            self._last_progress = time.time()
+            await self.progress_cb(stage, self.stats)
+
+    def add_item(self, folder: str, title: str, url: str, itype: str):
+        if not url:
+            return
+        key = f"{folder}||{url}"
+        if key in self.seen_urls:
+            return
+        self.seen_urls.add(key)
+        self.folders[folder].append({"title": clean_title(title), "url": url, "type": itype})
+        if itype == "VIDEO":
+            self.stats["videos"] += 1
+        elif itype == "PDF":
+            self.stats["pdfs"] += 1
+        else:
+            self.stats["images"] += 1
+
+    async def verify_reconstructed_m3u8(self, url_val: str) -> Optional[str]:
+        """Signs & verifies reconstructed m3u8 via Classplus jw-signed-url."""
+        for tok in self.sign_tokens:
+            for attempt in range(2):
+                try:
+                    async with self.sem:
+                        async with self.session.get(
+                            "https://api.classplusapp.com/cams/uploader/video/jw-signed-url",
+                            params={"url": url_val},
+                            headers={"x-access-token": tok, "User-Agent": "Mobile-Android"},
+                            timeout=aiohttp.ClientTimeout(total=12),
+                        ) as resp:
+                            if resp.status == 200:
+                                js = await resp.json(content_type=None)
+                                signed = (js or {}).get("url") or ((js or {}).get("drmUrls") or {}).get("manifestUrl")
+                                if signed:
+                                    if any(k in url_val for k in ("testbook.com", "classplusapp.com/drm", "media-cdn.classplusapp.com/drm")):
+                                        return url_val
+                                    # Confirm manifest exists (if Render US IP gets 403/geo-block, still keep url_val since jw-signed-url succeeded!)
+                                    try:
+                                        async with self.session.get(signed, timeout=aiohttp.ClientTimeout(total=8)) as r2:
+                                            if r2.status == 200:
+                                                return url_val
+                                            if r2.status in (403, 451):
+                                                return url_val
+                                    except Exception:
+                                        return url_val
+                except Exception:
+                    pass
+                if attempt == 0:
+                    await asyncio.sleep(0.8)
+        return None
+
+    async def crawl_folder(self, folder_id: Any, folder_path: str, retry_count: int = 0):
+        self.stats["folders"] += 1
+        await self.notify("Scanning Classplus Preview Folders")
+        content_api = f"https://api.classplusapp.com/v2/course/preview/content/list/{self.batch_hash}"
+        params = {"folderId": folder_id, "limit": 9999999999}
+        contents = None
+        try:
+            async with self.sem:
+                async with self.session.get(
+                    content_api,
+                    params=params,
+                    headers=self.headers,
+                    timeout=aiohttp.ClientTimeout(total=18),
+                ) as res:
+                    if res.status == 200:
+                        js = await res.json(content_type=None)
+                        cand = (js or {}).get("data")
+                        if isinstance(cand, list):
+                            contents = cand
+        except Exception:
+            pass
+
+        if contents is None:
+            if retry_count < 2:
+                await asyncio.sleep(1.5 * (retry_count + 1))
+                await self.crawl_folder(folder_id, folder_path, retry_count + 1)
+            return
+
+        folder_tasks = []
+        video_tasks = []
+        cur_folder = folder_path or self.course_name
+
+        for content in contents:
+            if not isinstance(content, dict):
+                continue
+            ctype = content.get("contentType")
+            name = clean_title(content.get("name") or content.get("title"), "Item")
+
+            if ctype == 1:
+                sub_path = f"{folder_path} / {name}" if folder_path else name
+                folder_tasks.append(self.crawl_folder(content.get("id"), sub_path))
+                continue
+
+            raw_url = str(content.get("url") or "").strip()
+            thumb_url = str(content.get("thumbnailUrl") or "").strip()
+            candidate = reconstruct_cpwp_m3u8(raw_url or thumb_url)
+
+            if candidate and candidate.endswith(("master.m3u8", "playlist.m3u8")):
+                async def _handle_m3u8(fp=cur_folder, t=name, u=candidate):
+                    verified = await self.verify_reconstructed_m3u8(u)
+                    if verified:
+                        self.add_item(fp, t, verified, "VIDEO")
+                    else:
+                        self.stats["failed"] += 1
+                    await self.notify("Verifying Reconstructed Videos")
+
+                video_tasks.append(_handle_m3u8())
+            elif raw_url:
+                low = raw_url.lower()
+                if ".pdf" in low:
+                    self.add_item(cur_folder, name, raw_url, "PDF")
+                elif any(k in low for k in (".m3u8", ".mp4", "youtube.com", "youtu.be", "vimeo.com")):
+                    self.add_item(cur_folder, name, raw_url, "VIDEO")
+                else:
+                    self.add_item(cur_folder, name, raw_url, "IMAGE")
+            else:
+                self.stats["failed"] += 1
+
+        if video_tasks:
+            await asyncio.gather(*video_tasks, return_exceptions=True)
+        if folder_tasks:
+            await asyncio.gather(*folder_tasks, return_exceptions=True)
+
+    async def run(self) -> Dict[str, List[Dict[str, str]]]:
+        await self.crawl_folder(0, "")
+        return dict(self.folders)
+
+
+# ============================================================
+# PHYSICS WALLAH WITHOUT PURCHASE (/pwwp) — SCHEDULE-DETAILS ENGINE (from main_2.py)
+# ============================================================
+def make_pwwp_headers(token: str = "") -> Dict[str, str]:
+    h = {
+        "Host": "api.penpencil.co",
+        "client-id": "5eb393ee95fab7468a79d189",
+        "client-version": "1910",
+        "user-agent": "Mozilla/5.0 (Linux; Android 12; M2101K6P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Mobile Safari/537.36",
+        "randomid": str(uuid.uuid4()),
+        "client-type": "WEB",
+        "content-type": "application/json; charset=utf-8",
+    }
+    if token:
+        tok = token.strip()
+        h["authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    return h
+
+
+async def fetch_pw_old_batches(session: aiohttp.ClientSession, batch_search: str) -> List[Dict[str, Any]]:
+    """Searches local batch.json or freeebatch GitHub mirror for archived PW batches."""
+    data = None
+    if os.path.exists("batch.json"):
+        try:
+            with open("batch.json", "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = None
+    if not data:
+        try:
+            async with session.get(
+                "https://freeebatch.github.io/PwCpAppxTxtExtractor/batch.json",
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as r:
+                if r.status == 200:
+                    data = await r.json(content_type=None)
+        except Exception:
+            data = None
+    if not isinstance(data, list):
+        return []
+    q = batch_search.strip().lower()
+    return [b for b in data if isinstance(b, dict) and q in str(b.get("batch_name", "")).lower()]
+
+
+class PWUnpaidExtractor:
+    """
+    PW Without Purchase Engine (`pwwp`):
+    - Works with ANY free PW account token (no batch purchase required for open schedule-details endpoints).
+    - Supports BOTH `Full Batch` (all subjects -> all chapters -> videos/DppVideos/notes/DppNotes via schedule-details)
+      AND `Today's Class` (`/todays-schedule`).
+    - Auto-converts `.mpd` -> `.m3u8` via PenPencil CDN swap.
+    """
+
+    def __init__(self, session: aiohttp.ClientSession, batch_id: str, batch_name: str, token: str, progress_cb=None):
+        self.session = session
+        self.batch_id = str(batch_id)
+        self.batch_name = batch_name
+        self.headers = make_pwwp_headers(token)
+        self.sem = asyncio.Semaphore(min(12, config.MAX_CONCURRENCY))
+        self.progress_cb = progress_cb
+        self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        self.seen_urls: Set[str] = set()
+        self.stats = {"folders": 0, "videos": 0, "pdfs": 0, "images": 0, "failed": 0}
+        self.last_http_note = ""
+        self._last_progress = 0.0
+
+    async def notify(self, stage: str):
+        if self.progress_cb and (time.time() - self._last_progress >= 2.8):
+            self._last_progress = time.time()
+            await self.progress_cb(stage, self.stats)
+
+    def add_item(self, folder: str, title: str, url: str, itype: str):
+        if not url:
+            return
+        k = f"{folder}||{url}"
+        if k in self.seen_urls:
+            return
+        self.seen_urls.add(k)
+        self.folders[folder].append({"title": clean_title(title), "url": url, "type": itype})
+        if itype == "VIDEO":
+            self.stats["videos"] += 1
+        elif itype == "PDF":
+            self.stats["pdfs"] += 1
+
+    async def _req(self, url: str, params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        for attempt in range(3):
+            try:
+                async with self.sem:
+                    async with self.session.get(
+                        url,
+                        headers=self.headers,
+                        params=params,
+                        timeout=aiohttp.ClientTimeout(total=18),
+                    ) as resp:
+                        if resp.status == 200:
+                            js = await resp.json(content_type=None)
+                            return js if isinstance(js, dict) else None
+                        if resp.status in (401, 403, 404):
+                            self.last_http_note = f"HTTP {resp.status}"
+                            return None
+            except Exception:
+                pass
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+        return None
+
+    async def _extract_schedule_details(self, folder: str, subject_id: str, schedule_id: str, content_type: str = "all"):
+        url = f"https://api.penpencil.co/v1/batches/{self.batch_id}/subject/{subject_id}/schedule/{schedule_id}/schedule-details"
+        js = await self._req(url)
+        item = (js or {}).get("data")
+        if not isinstance(item, dict):
+            self.stats["failed"] += 1
+            return
+
+        if content_type in ("videos", "DppVideos", "all"):
+            vdet = item.get("videoDetails") or {}
+            if isinstance(vdet, dict):
+                vurl = str(vdet.get("videoUrl") or vdet.get("embedCode") or "").strip()
+                if vurl:
+                    vurl = vurl.replace("d1d34p8vz63oiq", "d3nzo6itypaz07").replace(".mpd", ".m3u8")
+                    self.add_item(folder, item.get("topic") or "Lecture", vurl, "VIDEO")
+
+        if content_type in ("notes", "DppNotes", "all"):
+            for hw in (item.get("homeworkIds") or []):
+                if not isinstance(hw, dict):
+                    continue
+                hname = hw.get("topic") or "Notes"
+                for att in (hw.get("attachmentIds") or []):
+                    if isinstance(att, dict) and att.get("baseUrl") and att.get("key"):
+                        self.add_item(folder, hname, f"{att['baseUrl']}{att['key']}", "PDF")
+            dpp = item.get("dpp") or {}
+            if isinstance(dpp, dict):
+                for hw in (dpp.get("homeworkIds") or []):
+                    if not isinstance(hw, dict):
+                        continue
+                    hname = hw.get("topic") or "DPP"
+                    for att in (hw.get("attachmentIds") or []):
+                        if isinstance(att, dict) and att.get("baseUrl") and att.get("key"):
+                            self.add_item(folder, hname, f"{att['baseUrl']}{att['key']}", "PDF")
+
+    async def run_today(self) -> Dict[str, List[Dict[str, str]]]:
+        js = await self._req(f"https://api.penpencil.co/v1/batches/{self.batch_id}/todays-schedule")
+        items = (js or {}).get("data") or []
+        self.stats["folders"] = 1
+        tasks = [
+            self._extract_schedule_details("Today's Class", str(it.get("batchSubjectId") or ""), str(it.get("_id") or ""), "all")
+            for it in items
+            if isinstance(it, dict) and it.get("_id")
+        ]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return dict(self.folders)
+
+    async def run_full(self) -> Dict[str, List[Dict[str, str]]]:
+        det = await self._req(f"https://api.penpencil.co/v3/batches/{self.batch_id}/details")
+        subjects = ((det or {}).get("data") or {}).get("subjects") or []
+
+        async def handle_subject(subj: Dict[str, Any]):
+            sid = str(subj.get("_id") or "")
+            sname = clean_title(subj.get("subject") or subj.get("name"), sid)
+            chapters: List[Dict[str, Any]] = []
+            page = 1
+            while page <= 25:
+                cjs = await self._req(f"https://api.penpencil.co/v2/batches/{self.batch_id}/subject/{sid}/topics?page={page}")
+                cdata = (cjs or {}).get("data") or []
+                if not isinstance(cdata, list) or not cdata:
+                    break
+                chapters.extend(cdata)
+                page += 1
+
+            async def handle_chapter(chap: Dict[str, Any]):
+                cid = str(chap.get("_id") or "")
+                cname = clean_title(chap.get("name"), cid)
+                folder = f"{sname} / {cname}"
+                self.stats["folders"] += 1
+                await self.notify("Scanning PW Chapters (Unpaid Mode)")
+
+                sched_entries: List[Tuple[str, str]] = []
+                for ctype in ("videos", "notes", "DppNotes", "DppVideos"):
+                    p = 1
+                    while p <= 20:
+                        sjs = await self._req(
+                            f"https://api.penpencil.co/v2/batches/{self.batch_id}/subject/{sid}/contents",
+                            params={"tag": cid, "contentType": ctype, "page": p},
+                        )
+                        sdata = (sjs or {}).get("data") or []
+                        if not isinstance(sdata, list) or not sdata:
+                            break
+                        for item in reversed(sdata):
+                            if isinstance(item, dict) and item.get("_id"):
+                                sched_entries.append((str(item["_id"]), ctype))
+                        p += 1
+
+                if sched_entries:
+                    await asyncio.gather(
+                        *(self._extract_schedule_details(folder, sid, sc_id, ct) for sc_id, ct in sched_entries),
+                        return_exceptions=True,
+                    )
+                    await self.notify("Extracting PW Schedule-Details")
+
+            await asyncio.gather(*(handle_chapter(ch) for ch in chapters), return_exceptions=True)
+
+        await asyncio.gather(*(handle_subject(s) for s in subjects), return_exceptions=True)
+        return dict(self.folders)
+
+
+
 async def send_blueprint_files(chat_id: int, user_id: int, detected: Dict[str, Any]):
     """Sends BOTH clean human-readable `_API_BLUEPRINT.txt` and machine-readable `_API_BLUEPRINT.json`."""
     safe_app = sanitize_filename(detected.get("app_name", "app"), 40)
@@ -3650,22 +4091,23 @@ async def start_cmd(client: Client, message: Message):
     )
 
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 Auto-Detect Any App (Play Store / APK / Site)", callback_data="flow_auto")],
+        [InlineKeyboardButton("📘 Classplus Without Purchase (/cpwp)", callback_data="flow_cpwp")],
+        [InlineKeyboardButton("🚀 Physics Wallah Without Purchase (/pwwp)", callback_data="flow_pwwp")],
         [
-            InlineKeyboardButton("🔬 Deep APK X-Ray (/xray)", callback_data="flow_xray"),
-            InlineKeyboardButton("📂 Saved Apps (/apps)", callback_data="flow_saved"),
+            InlineKeyboardButton("📒 Appx Unpaid (/public)", callback_data="appx_public"),
+            InlineKeyboardButton("🔐 Appx Login (/login)", callback_data="appx_auth"),
         ],
         [
-            InlineKeyboardButton("🔐 Appx Login", callback_data="appx_auth"),
-            InlineKeyboardButton("⚡ Appx Public", callback_data="appx_public"),
+            InlineKeyboardButton("🚀 Auto-Detect (/auto)", callback_data="flow_auto"),
+            InlineKeyboardButton("🔬 APK X-Ray (/xray)", callback_data="flow_xray"),
         ],
         [
             InlineKeyboardButton("🔎 Appx ID Scan", callback_data="appx_scanid"),
-            InlineKeyboardButton("🎯 Direct ID", callback_data="appx_direct_id"),
+            InlineKeyboardButton("🎯 Direct ID (/id)", callback_data="appx_direct_id"),
         ],
         [
-            InlineKeyboardButton("🟦 Classplus (/cp)", callback_data="flow_cp"),
-            InlineKeyboardButton("🟣 Physics Wallah (/pw)", callback_data="flow_pw"),
+            InlineKeyboardButton("🟦 Classplus Login (/cp)", callback_data="flow_cp"),
+            InlineKeyboardButton("🟣 PW Login (/pw)", callback_data="flow_pw"),
         ],
         [
             InlineKeyboardButton("🟠 Careerwill (/cw)", callback_data="flow_cw"),
@@ -3679,23 +4121,25 @@ async def start_cmd(client: Client, message: Message):
             InlineKeyboardButton("📙 Utkarsh (/utkarsh)", callback_data="flow_utkarsh"),
             InlineKeyboardButton("📨 Forwarder (/forward)", callback_data="flow_forward"),
         ],
-        [InlineKeyboardButton("🧹 Clear Saved Login Token", callback_data="clear_auth")],
+        [
+            InlineKeyboardButton("📂 Saved Apps (/apps)", callback_data="flow_saved"),
+            InlineKeyboardButton("🧹 Clear Login", callback_data="clear_auth"),
+        ],
     ])
 
     await message.reply_text(
-        "**🤖 All-in-One Universal Extractor & Deep X-Ray v4.1**\n"
+        "**🤖 All-in-One Extractor v4.2 (Unpaid + Paid Edition)**\n"
         f"Status: {auth_status}\n\n"
-        "🔥 **All-in-One Engines Built-In (9 Platforms + Binary X-Ray):**\n"
-        "• **Appx / ClassX / TeachX / Akamai** (`/login`, `/public`, `/scanid`, `/id`) — RWA, RG Vikramjeet, Ocean, E1, MG Concept, Vidya Bihar, Winners, Samyak built-in!\n"
-        "• **Classplus** (`/cp`) • **PW** (`/pw`) • **Khan GS** (`/khan`) • **Careerwill** (`/cw` + Brightcove Auth)\n"
-        "• **Exampur** (`/exampur`) • **Chandra** (`/chandra`) • **Utkarsh** (`/utkarsh`)\n"
-        "• **Deep Binary DEX+AXML X-Ray** (`/xray`) • **Channel Forwarder** (`/forward`)\n\n"
-        "• Utility: `/apps` | `/status` | `/cancel`",
+        "🔥 **Without Purchase Engines (NEW in v4.2):**\n"
+        "• **Classplus Without Purchase (`/cpwp`):** OrgCode (`kogby` etc.) -> Store Hash -> Locked `thumbnailUrl` -> Playable `.m3u8`!\n"
+        "• **PW Without Purchase (`/pwwp`):** Any Free PW Account -> Search Any Batch (Live + Archived `batch.json`) -> Full Batch / Today's Class!\n"
+        "• **Appx Without Purchase (`/public` & `/scanid`):** 5-Layer Auto-Fallback (Web + Android + No-Auth + Guest `-1` + Guest JWT)\n\n"
+        "📦 **Paid / All-in-One Modules:** `/cp` | `/pw` | `/cw` | `/khan` | `/exampur` | `/chandra` | `/utkarsh` | `/xray` | `/forward` | `/status`",
         reply_markup=kb,
     )
 
 
-@bot.on_message(filters.command(["auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "pw", "cw", "khan", "exampur", "chandra", "utkarsh", "forward"]) & filters.private)
+@bot.on_message(filters.command(["auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward"]) & filters.private)
 async def direct_cmd(client: Client, message: Message):
     uid = message.from_user.id
     if not is_authorized(uid):
@@ -3713,8 +4157,12 @@ async def direct_cmd(client: Client, message: Message):
         task = asyncio.create_task(run_saved_apps_flow(message, uid))
     elif cmd == "cp":
         task = asyncio.create_task(run_direct_classplus_flow(message, uid))
+    elif cmd == "cpwp":
+        task = asyncio.create_task(run_cpwp_flow(message, uid))
     elif cmd == "pw":
         task = asyncio.create_task(run_pw_flow(message, uid))
+    elif cmd == "pwwp":
+        task = asyncio.create_task(run_pwwp_flow(message, uid))
     elif cmd == "cw":
         task = asyncio.create_task(run_cw_flow(message, uid))
     elif cmd == "khan":
@@ -3780,7 +4228,7 @@ async def clear_auth_cb(client: Client, cq: CallbackQuery):
     await cq.answer("Saved login token clear ho gaya!", show_alert=True)
 
 
-@bot.on_callback_query(filters.regex("^(flow_(auto|xray|saved|cp|pw|cw|khan|exampur|chandra|utkarsh|forward)|appx_(public|auth|direct_id|scanid))$"))
+@bot.on_callback_query(filters.regex("^(flow_(auto|xray|saved|cp|cpwp|pw|pwwp|cw|khan|exampur|chandra|utkarsh|forward)|appx_(public|auth|direct_id|scanid))$"))
 async def menu_cb(client: Client, cq: CallbackQuery):
     try:
         uid = cq.from_user.id
@@ -3800,8 +4248,12 @@ async def menu_cb(client: Client, cq: CallbackQuery):
             task = asyncio.create_task(run_saved_apps_flow(cq.message, uid))
         elif cq.data == "flow_cp":
             task = asyncio.create_task(run_direct_classplus_flow(cq.message, uid))
+        elif cq.data == "flow_cpwp":
+            task = asyncio.create_task(run_cpwp_flow(cq.message, uid))
         elif cq.data == "flow_pw":
             task = asyncio.create_task(run_pw_flow(cq.message, uid))
+        elif cq.data == "flow_pwwp":
+            task = asyncio.create_task(run_pwwp_flow(cq.message, uid))
         elif cq.data == "flow_cw":
             task = asyncio.create_task(run_cw_flow(cq.message, uid))
         elif cq.data == "flow_khan":
@@ -3853,7 +4305,7 @@ async def apk_document_handler(client: Client, message: Message):
 
 
 @bot.on_message(
-    filters.private & ~filters.command(["start", "help", "status", "cancel", "auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "pw", "cw", "khan", "exampur", "chandra", "utkarsh", "forward"]),
+    filters.private & ~filters.command(["start", "help", "status", "cancel", "auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward"]),
     group=1,
 )
 async def user_input_router(client: Client, message: Message):
@@ -4259,8 +4711,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None, xray_only: bool = False):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.1** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.1")
+    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.2** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.2")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -4272,7 +4724,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v4.1 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v4.2 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -5137,7 +5589,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v4.1 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v4.2 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -5165,7 +5617,7 @@ async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
 # ============================================================
 async def run_direct_classplus_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟦 **Classplus Direct Engine v4.1** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟦 **Classplus Direct Engine v4.2** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -5229,7 +5681,7 @@ async def run_direct_classplus_flow(message: Message, user_id: int):
 
 async def run_pw_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟣 **Physics Wallah (PW) Engine v4.1** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟣 **Physics Wallah (PW) Engine v4.2** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -5304,7 +5756,7 @@ async def run_pw_flow(message: Message, user_id: int):
 
 async def run_cw_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟠 **Careerwill (CW) Engine v4.1** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟠 **Careerwill (CW) Engine v4.2** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -5812,6 +6264,394 @@ async def run_forward_flow(message: Message, user_id: int):
 
 
 
+
+# ============================================================
+# FLOW 5: CLASSPLUS WITHOUT PURCHASE (/cpwp) & PW WITHOUT PURCHASE (/pwwp)
+# ============================================================
+async def run_cpwp_flow(message: Message, user_id: int):
+    """Classplus Without Purchase Flow (Store Hash -> Courses/Search -> Batch Hash -> Thumbnail-to-M3U8)."""
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "📘 **Classplus Without Purchase (`/cpwp`) v4.2** start ho raha hai...")
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+    connector = aiohttp.TCPConnector(limit=80, ssl=False)
+
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            oc_raw = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                "**📘 Classplus Without Purchase (`/cpwp`)**\n\n"
+                "Coaching ka **ORG Code** bhejein (e.g. `kogby`) ya `.courses.store` link paste karein:\n"
+                "_(Bina login/purchase ke store batches aur thumbnail-to-m3u8 videos nikalega)_",
+            )
+            if not oc_raw:
+                return
+            m_store = re.search(r"https?://([a-zA-Z0-9]{3,15})\.courses\.store", oc_raw, re.IGNORECASE)
+            org_code = (m_store.group(1) if m_store else oc_raw).strip().lower()
+
+            await safe_edit(status_msg, f"🔎 `https://{org_code}.courses.store` se Store Hash nikala ja raha hai...")
+            hash_headers = {
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+            }
+            store_hash = ""
+            async with session.get(f"https://{org_code}.courses.store", headers=hash_headers, allow_redirects=True) as r:
+                html_text = await r.text(errors="ignore")
+                hm = re.search(r'"hash"\s*:\s*"([^"]+)"', html_text)
+                if hm:
+                    store_hash = hm.group(1)
+
+            if not store_hash:
+                await safe_edit(
+                    status_msg,
+                    f"❌ **`{org_code}.courses.store`** par koi Classplus Store Hash nahi mila.\n"
+                    "Confirm karein ki Org Code sahi hai (ya Chrome mein `https://" + org_code + ".courses.store` khul raha hai).",
+                )
+                return
+
+            cp_hdrs = make_cpwp_headers()
+            await safe_edit(status_msg, f"🔎 **`{org_code}`** ke store batches fetch ho rahe hain...")
+            courses: List[Dict[str, Any]] = []
+            async with session.get(
+                f"https://api.classplusapp.com/v2/course/preview/similar/{store_hash}?limit=30",
+                headers=cp_hdrs,
+            ) as r:
+                if r.status == 200:
+                    js = await r.json(content_type=None)
+                    courses = ((js or {}).get("data") or {}).get("coursesData") or []
+
+            if not courses:
+                await safe_edit(status_msg, f"⚠️ Org Code `{org_code}` par koi store batch nahi mila.")
+                return
+
+            preview = "\n".join(
+                f"`{i}.` {c.get('name', 'Course')} — ₹{c.get('finalPrice', c.get('price', 0))}"
+                for i, c in enumerate(courses[:30], 1)
+            )
+            pick = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                f"**📘 Classplus Store Batches (`{org_code}` — {len(courses)}):**\n\n"
+                f"{preview}\n\n"
+                "• **Index number** bhejein (e.g. `1`)\n"
+                "• Ya agar batch upar nahi hai to **Batch ka Naam (keyword)** search karein:",
+            )
+            if not pick:
+                return
+
+            selected: Optional[Dict[str, Any]] = None
+            if pick.isdigit() and 1 <= int(pick) <= len(courses[:30]):
+                selected = courses[int(pick) - 1]
+            else:
+                await safe_edit(status_msg, f"🔎 `{org_code}` store par **`{pick}`** search ho raha hai...")
+                async with session.get(
+                    f"https://api.classplusapp.com/v2/course/preview/similar/{store_hash}",
+                    params={"search": pick},
+                    headers=cp_hdrs,
+                ) as sr:
+                    sjs = await sr.json(content_type=None)
+                    scourses = ((sjs or {}).get("data") or {}).get("coursesData") or []
+                if not scourses:
+                    await safe_edit(status_msg, f"❌ `{pick}` naam se koi course nahi mila.")
+                    return
+                sprev = "\n".join(
+                    f"`{i}.` {c.get('name', 'Course')} — ₹{c.get('finalPrice', c.get('price', 0))}"
+                    for i, c in enumerate(scourses[:30], 1)
+                )
+                pick2 = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**Search Results (`{pick}` — {len(scourses)}):**\n\n{sprev}\n\nIndex number bhejein (`1`):",
+                )
+                if not pick2 or not pick2.isdigit() or not (1 <= int(pick2) <= len(scourses[:30])):
+                    return
+                selected = scourses[int(pick2) - 1]
+
+            batch_id = str(selected["id"])
+            batch_name = clean_title(selected.get("name"), f"Batch_{batch_id}")
+
+            batch_headers = {
+                "Accept": "application/json, text/plain, */*",
+                "region": "IN",
+                "accept-language": "EN",
+                "Api-Version": "22",
+                "tutorWebsiteDomain": f"https://{org_code}.courses.store",
+            }
+            async with session.get(
+                "https://api.classplusapp.com/v2/course/preview/org/info",
+                params={"courseId": batch_id},
+                headers=batch_headers,
+            ) as ir:
+                if ir.status != 200:
+                    await safe_edit(status_msg, f"❌ Batch preview hash fail (`HTTP {ir.status}`).")
+                    return
+                ijs = await ir.json(content_type=None)
+                idata = (ijs or {}).get("data") or {}
+                batch_hash = idata.get("hash") or ""
+                app_name = idata.get("name") or org_code.upper()
+
+            if not batch_hash:
+                await safe_edit(status_msg, "❌ Is course ka preview `Batch_Token` nahi mila.")
+                return
+
+            saved_cp = USER_SESSIONS.get(user_id)
+            user_cp_tok = saved_cp.get("token", "") if (saved_cp and saved_cp.get("platform") == "classplus") else ""
+
+            start_ts = time.time()
+            await safe_edit(
+                status_msg,
+                f"🚀 **Extracting (Classplus Unpaid):** `{batch_name}`\nApp: `{app_name}` (`{org_code}`)\n"
+                "Folders & Thumbnail-to-M3U8 links verify ho rahe hain...",
+            )
+
+            async def on_cpwp_prog(stage: str, st: Dict[str, int]):
+                el = int(time.time() - start_ts)
+                await safe_edit(
+                    status_msg,
+                    f"🚀 **CP Without Purchase:** `{batch_name}`\n"
+                    f"• Stage: **{stage}** ({el}s)\n"
+                    f"• 📁 Folders: `{st['folders']}` | 🎬 Videos: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}`\n"
+                    f"• ⚠️ Skipped/Locked: `{st['failed']}`\n\n_(Rokne ke liye `/cancel`)_",
+                )
+
+            ext = ClassplusUnpaidExtractor(session, batch_hash, batch_name, user_token=user_cp_tok, progress_cb=on_cpwp_prog)
+            folders = await ext.run()
+            el = time.time() - start_ts
+            if sum(len(v) for v in folders.values()) == 0:
+                await safe_edit(
+                    status_msg,
+                    f"🔒 **0 links extracted** for `{batch_name}` (`{app_name}`).\n"
+                    f"Folders scanned: `{ext.stats['folders']}` | Locked/Unverified: `{ext.stats['failed']}`\n"
+                    "Is course ke videos server par fully locked/DRM-only hain ya CDN pattern patched hai.",
+                )
+                return
+
+            await send_extraction_exports(chat_id, user_id, status_msg, f"{app_name} ({org_code})", batch_id, batch_name, folders, ext.stats, el)
+
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
+    except Exception as e:
+        logger.exception("CPWP flow error:")
+        await safe_edit(status_msg, f"❌ CPWP Error: `{str(e)[:350]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_pwwp_flow(message: Message, user_id: int):
+    """Physics Wallah Without Purchase Flow (Any Free Account -> Search Any Batch -> Schedule-Details / Today's Class)."""
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🚀 **PW Without Purchase (`/pwwp`) v4.2** start ho raha hai...")
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+    connector = aiohttp.TCPConnector(limit=80, ssl=False)
+
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            token = ""
+            saved = USER_SESSIONS.get(user_id)
+            if saved and saved.get("platform") == "pw" and saved.get("token"):
+                use_s = await ask_user(chat_id, user_id, status_msg, "🔑 Saved PW Token mila. Use karein? (`yes` / `no`)")
+                if use_s and use_s.lower().startswith("y"):
+                    token = saved["token"]
+
+            if not token:
+                creds = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    "**🚀 PW Without Purchase (`/pwwp`)**\n\n"
+                    "Koi bhi **FREE PW account** chalega (batch kharida hona zaroori nahi):\n"
+                    "1️⃣ **10-digit Mobile Number** (OTP login)\n"
+                    "2️⃣ **Saved PW Access Token**",
+                )
+                if not creds:
+                    return
+                if creds.isdigit() and len(creds) == 10:
+                    hdrs = make_pwwp_headers()
+                    await safe_edit(status_msg, f"📲 `{creds}` par PW OTP bheja ja raha hai...")
+                    async with session.post(
+                        "https://api.penpencil.co/v1/users/get-otp?smsType=0",
+                        json={"username": creds, "countryCode": "+91", "organizationId": "5eb393ee95fab7468a79d189"},
+                        headers=hdrs,
+                    ) as r:
+                        await r.read()
+                    otp = await ask_user(chat_id, user_id, status_msg, f"📲 `{creds}` par aaya hua **PW OTP** bhejein:")
+                    if not otp:
+                        return
+                    payload = {
+                        "username": creds,
+                        "otp": otp.strip(),
+                        "client_id": "system-admin",
+                        "client_secret": "KjPXuAVfC5xbmgreETNMaL7z",
+                        "grant_type": "password",
+                        "organizationId": "5eb393ee95fab7468a79d189",
+                        "latitude": 0,
+                        "longitude": 0,
+                    }
+                    async with session.post("https://api.penpencil.co/v3/oauth/token", json=payload, headers=hdrs) as vr:
+                        vjs = await vr.json(content_type=None)
+                        token = ((vjs or {}).get("data") or {}).get("access_token") or ""
+                        if not token:
+                            await safe_edit(status_msg, f"❌ PW OTP verify fail: `{str(vjs)[:160]}`")
+                            return
+                        await bot.send_message(
+                            chat_id,
+                            f"✅ **PW Login Successful! Save Token for future use:**\n`{token}`",
+                        )
+                else:
+                    token = creds.replace("Bearer ", "").replace("bearer ", "").strip()
+                USER_SESSIONS[user_id] = {"platform": "pw", "app_name": "Physics Wallah", "token": token}
+
+            hdrs = make_pwwp_headers(token)
+            # Validate token
+            async with session.get(
+                "https://api.penpencil.co/v3/batches/all-purchased-batches",
+                params={"mode": "1", "page": "1"},
+                headers=hdrs,
+            ) as tr:
+                if tr.status in (401, 403):
+                    USER_SESSIONS.pop(user_id, None)
+                    await safe_edit(status_msg, "❌ **PW Token Expired!** Dubara `/pwwp` karke Phone + OTP se login karein.")
+                    return
+
+            bsearch = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                "🔎 **PW Batch ka Naam bhejein** (e.g. `Lakshya`, `Arjuna`, `Yakeen`, `SSC`, `UPSC`):",
+            )
+            if not bsearch:
+                return
+
+            await safe_edit(status_msg, f"🔎 PW live search: **`{bsearch}`**...")
+            courses: List[Dict[str, Any]] = []
+            async with session.get(
+                f"https://api.penpencil.co/v3/batches/search?name={urllib.parse.quote(bsearch)}",
+                headers=hdrs,
+            ) as sr:
+                sjs = await sr.json(content_type=None)
+                courses = (sjs or {}).get("data") or []
+
+            selected_id, selected_name = "", ""
+            if courses:
+                preview = "\n".join(f"`{i}.` {c.get('name', c.get('_id'))}" for i, c in enumerate(courses[:30], 1))
+                pick = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**🚀 PW Batches Found ({len(courses)}):**\n\n{preview}\n\n"
+                    "• **Index number** bhejein (`1`)\n"
+                    "• Ya purane archived `batch.json` mein search karne ke liye **`no`** likhein:",
+                )
+                if not pick:
+                    return
+                if pick.isdigit() and 1 <= int(pick) <= len(courses[:30]):
+                    c = courses[int(pick) - 1]
+                    selected_id, selected_name = str(c["_id"]), clean_title(c.get("name"), str(c["_id"]))
+                elif pick.strip().lower() == "no":
+                    courses = []
+                else:
+                    await safe_edit(status_msg, "❌ Galat index number.")
+                    return
+
+            if not selected_id:
+                await safe_edit(status_msg, f"🔎 Archived `batch.json` mein **`{bsearch}`** search ho raha hai...")
+                old_b = await fetch_pw_old_batches(session, bsearch)
+                if not old_b:
+                    await safe_edit(status_msg, f"❌ `{bsearch}` se koi live ya archived PW batch nahi mila.")
+                    return
+                oprev = "\n".join(f"`{i}.` {b.get('batch_name')}" for i, b in enumerate(old_b[:30], 1))
+                opick = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**📚 Archived PW Batches ({len(old_b)}):**\n\n{oprev}\n\nIndex number bhejein (`1`):",
+                )
+                if not opick or not opick.isdigit() or not (1 <= int(opick) <= len(old_b[:30])):
+                    return
+                c = old_b[int(opick) - 1]
+                selected_id, selected_name = str(c["batch_id"]), clean_title(c.get("batch_name"), str(c["batch_id"]))
+
+            opt = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                f"**Selected:** `{selected_name}`\n\nOption number bhejein:\n`1.` **Full Batch** (All Subjects + Chapters + Videos + Notes + DPP)\n`2.` **Today's Class**",
+            )
+            if not opt or opt.strip() not in ("1", "2"):
+                return
+
+            start_ts = time.time()
+            await safe_edit(status_msg, f"🚀 **Extracting PW Unpaid:** `{selected_name}`...")
+
+            async def on_pwwp_prog(stage: str, st: Dict[str, int]):
+                el = int(time.time() - start_ts)
+                await safe_edit(
+                    status_msg,
+                    f"🚀 **PW Without Purchase:** `{selected_name}`\n"
+                    f"• Stage: **{stage}** ({el}s)\n"
+                    f"• 📁 Chapters: `{st['folders']}` | 🎬 Videos: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}`\n"
+                    f"• ⚠️ Locked/Empty: `{st['failed']}`\n\n_(Rokne ke liye `/cancel`)_",
+                )
+
+            ext = PWUnpaidExtractor(session, selected_id, selected_name, token, progress_cb=on_pwwp_prog)
+            folders = await (ext.run_full() if opt.strip() == "1" else ext.run_today())
+            el = time.time() - start_ts
+
+            if sum(len(v) for v in folders.values()) == 0:
+                note = f" ({ext.last_http_note})" if ext.last_http_note else ""
+                await safe_edit(
+                    status_msg,
+                    f"🔒 **0 links extracted** for `{selected_name}`{note}.\n"
+                    "PW ne is specific batch ke `schedule-details` par server-side purchase lock lagaya hua hai.",
+                )
+                return
+
+            # Also build folder-wise .zip just like PwCpAppxTxtExtractor!
+            zip_path = f"pw_zip_{user_id}_{int(time.time())}.zip"
+            try:
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for fp, items in folders.items():
+                        safe_fp = "/".join(sanitize_filename(part, 50) for part in fp.split(" / "))
+                        vids = [f"{it['title']}:{it['url']}" for it in items if it["type"] == "VIDEO"]
+                        pdfs = [f"{it['title']}:{it['url']}" for it in items if it["type"] == "PDF"]
+                        if vids:
+                            zf.writestr(f"{safe_fp}/videos.txt", "\n".join(vids).encode("utf-8"))
+                        if pdfs:
+                            zf.writestr(f"{safe_fp}/notes.txt", "\n".join(pdfs).encode("utf-8"))
+                with open(zip_path, "rb") as zfp:
+                    await bot.send_document(
+                        chat_id,
+                        document=zfp,
+                        file_name=f"{sanitize_filename(selected_name, 65)}.zip",
+                        caption=f"🗜️ **Folder-Wise ZIP Archive:** `{selected_name}`",
+                    )
+            except Exception:
+                pass
+            finally:
+                if os.path.exists(zip_path):
+                    try:
+                        os.remove(zip_path)
+                    except OSError:
+                        pass
+
+            await send_extraction_exports(chat_id, user_id, status_msg, "Physics Wallah", selected_id, selected_name, folders, ext.stats, el)
+
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
+    except Exception as e:
+        logger.exception("PWWP flow error:")
+        await safe_edit(status_msg, f"❌ PWWP Error: `{str(e)[:350]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+
 # ============================================================
 # MAIN ENTRYPOINT
 # ============================================================
@@ -5819,7 +6659,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"All-in-One Universal Extractor Bot v4.1 online as @{me.username} (ID: {me.id})")
+    logger.info(f"All-in-One Universal Extractor Bot v4.2 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
