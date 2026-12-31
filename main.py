@@ -1,5 +1,5 @@
 """
-Universal Coaching Auto-Extractor Bot v3.4 (Bare-Host + network_security_config + Vendor/Route X-Ray + Header Fix)
+All-in-One Universal Coaching Extractor & Deep APK X-Ray Bot v4.0 (Appx + Classplus + PW + Careerwill + Binary DEX/AXML Dissector)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -21,6 +21,8 @@ What's New in v3.0:
 
 import asyncio
 import base64
+import gc
+import struct
 import html
 import json
 import logging
@@ -74,7 +76,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAutoExtractor-v3.4",
+        "service": "UniversalAllInOneExtractor-v4.0",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -611,20 +613,300 @@ def _stream_scan_zip_member(zf: zipfile.ZipFile, member_name: str, state: Dict[s
         logger.debug(f"Zip member skip {member_name}: {e}")
 
 
+
+# ============================================================
+# BINARY DEX + AXML/ARSC STRING-POOL DISSECTORS (v4.0)
+# ============================================================
+KNOWN_3P_PKG_PREFIXES = (
+    "android/", "androidx/", "com/google/", "com/android/", "java/", "javax/", "kotlin/",
+    "kotlinx/", "org/apache/", "org/json/", "org/xml", "org/w3c/", "okhttp3/", "okio/",
+    "retrofit2/", "io/reactivex/", "com/facebook/", "com/bumptech/", "com/squareup/",
+    "com/airbnb/", "com/razorpay/", "com/easebuzz/", "com/paytm/", "com/phonepe/",
+    "com/cashfree/", "io/flutter/", "com/onesignal/", "com/clevertap/", "com/appsflyer/",
+    "com/truecaller/", "com/twilio/", "io/agora/", "us/zoom/", "com/vimeo/", "com/vdocipher/",
+    "com/google/firebase/", "com/crashlytics/", "io/sentry/", "org/bouncycastle/",
+    "dalvik/", "sun/", "rx/", "bolts/", "com/fasterxml/", "com/google/gson/",
+)
+
+XRAY_API_PATH_RE = re.compile(
+    r"^/?(?:api(?:/v\d+)?|v\d+|get|post|auth|user|users|student|students|course|courses|batch|batches|"
+    r"class|classes|video|videos|lecture|lectures|content|contents|folder|folders|subject|subjects|"
+    r"topic|topics|chapter|chapters|exam|exams|test|tests|pdf|notes|material|study|live|store|"
+    r"purchase|mycourse|mycourses|my-courses|data_model|app|mobile|web|lms|otp|login|verify|profile)"
+    r"(?:/[a-zA-Z0-9_{}.:?=&%-]{1,50}){1,6}$",
+    re.IGNORECASE,
+)
+XRAY_CUSTOM_HDR_RE = re.compile(
+    r"^(?:x-[a-z0-9-]{2,35}|auth-key|client-service|api-key|apikey|app-id|org-id|orgcode|org-code|"
+    r"device-id|device-type|user-id|userid|authorization|access-token|refresh-token|session-id|jwt)$",
+    re.IGNORECASE,
+)
+XRAY_BARE_HOST_STR_RE = re.compile(
+    r"^[a-zA-Z0-9-]{2,40}(?:\.[a-zA-Z0-9-]{2,30}){1,3}\.(?:in|com|org|net|co\.in|edu\.in|ac\.in|io|app|live|store|online|tech|xyz|cloud)$"
+)
+XRAY_CLASS_DESC_RE = re.compile(r"^L([a-zA-Z0-9_$/]{4,120});$")
+XRAY_URL_STR_RE = re.compile(r"https?://[a-zA-Z0-9._-]{4,120}(?:/[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]{0,160})?")
+XRAY_B64_HTTP_STR_RE = re.compile(r"^aHR0c[A-Za-z0-9+/]{12,160}={0,2}$")
+
+
+def _read_uleb128(data: bytes, offset: int) -> Tuple[int, int]:
+    result = 0
+    shift = 0
+    n = len(data)
+    while offset < n:
+        byte = data[offset]
+        offset += 1
+        result |= (byte & 0x7F) << shift
+        if (byte & 0x80) == 0:
+            break
+        shift += 7
+    return result, offset
+
+
+def parse_dex_strings(dex_bytes: bytes) -> List[str]:
+    """Reads exact Dalvik DEX string_ids pool cleanly without third-party dependencies."""
+    if len(dex_bytes) < 112 or not dex_bytes.startswith(b"dex\n"):
+        return []
+    string_ids_size, string_ids_off = struct.unpack_from("<II", dex_bytes, 56)
+    if string_ids_size == 0 or string_ids_off + string_ids_size * 4 > len(dex_bytes):
+        return []
+    strings: List[str] = []
+    limit = min(string_ids_size, 300000)
+    data_len = len(dex_bytes)
+    for i in range(limit):
+        (str_data_off,) = struct.unpack_from("<I", dex_bytes, string_ids_off + i * 4)
+        if str_data_off >= data_len:
+            continue
+        _, pos = _read_uleb128(dex_bytes, str_data_off)
+        end = dex_bytes.find(b"\x00", pos)
+        if end == -1 or end <= pos or (end - pos) > 512:
+            continue
+        raw = dex_bytes[pos:end]
+        if b"\x00" in raw:
+            continue
+        try:
+            s = raw.decode("utf-8", errors="ignore").strip()
+            if 3 <= len(s) <= 300:
+                strings.append(s)
+        except Exception:
+            pass
+    return strings
+
+
+def parse_android_res_string_pools(blob: bytes) -> List[str]:
+    """Decodes Android ResStringPool chunks (UTF-8 & UTF-16LE) from AXML and resources.arsc."""
+    strings: List[str] = []
+    n = len(blob)
+    if n < 28:
+        return strings
+
+    def _decode_pool(start: int) -> int:
+        if start + 28 > n:
+            return start + 4
+        ctype, hdr_size, chunk_size = struct.unpack_from("<HHI", blob, start)
+        if ctype != 0x0001 or hdr_size < 28 or chunk_size < 28 or start + chunk_size > n:
+            return start + 4
+        str_count, _style_count, flags, strings_start, _styles_start = struct.unpack_from("<IIIII", blob, start + 8)
+        if str_count == 0 or str_count > 250000 or strings_start >= chunk_size:
+            return start + chunk_size
+        is_utf8 = bool(flags & (1 << 8))
+        offsets_base = start + hdr_size
+        pool_data_base = start + strings_start
+        chunk_end = start + chunk_size
+        if offsets_base + str_count * 4 > chunk_end:
+            return start + chunk_size
+
+        for i in range(str_count):
+            (rel_off,) = struct.unpack_from("<I", blob, offsets_base + i * 4)
+            pos = pool_data_base + rel_off
+            if pos + 2 >= chunk_end:
+                continue
+            try:
+                if is_utf8:
+                    c_len = blob[pos]
+                    pos += 2 if (c_len & 0x80) else 1
+                    if pos >= chunk_end:
+                        continue
+                    b_len = blob[pos]
+                    if b_len & 0x80:
+                        if pos + 1 >= chunk_end:
+                            continue
+                        b_len = ((b_len & 0x7F) << 8) | blob[pos + 1]
+                        pos += 2
+                    else:
+                        pos += 1
+                    if 3 <= b_len <= 350 and pos + b_len <= chunk_end:
+                        s = blob[pos:pos + b_len].decode("utf-8", errors="ignore").strip()
+                        if s:
+                            strings.append(s)
+                else:
+                    (u_len,) = struct.unpack_from("<H", blob, pos)
+                    if u_len & 0x8000:
+                        if pos + 4 > chunk_end:
+                            continue
+                        (u_low,) = struct.unpack_from("<H", blob, pos + 2)
+                        u_len = ((u_len & 0x7FFF) << 16) | u_low
+                        pos += 4
+                    else:
+                        pos += 2
+                    byte_len = u_len * 2
+                    if 6 <= byte_len <= 700 and pos + byte_len <= chunk_end:
+                        s = blob[pos:pos + byte_len].decode("utf-16le", errors="ignore").strip()
+                        if s:
+                            strings.append(s)
+            except Exception:
+                pass
+        return chunk_end
+
+    top_type, top_hdr, _ = struct.unpack_from("<HHI", blob, 0)
+    if top_type == 0x0003 and top_hdr < n:
+        _decode_pool(top_hdr)
+    elif top_type == 0x0002 and top_hdr < n:
+        cur = _decode_pool(top_hdr)
+        pools_seen = 1
+        while cur + 8 <= n and pools_seen < 4:
+            ct, _hs, cs = struct.unpack_from("<HHI", blob, cur)
+            if cs < 8 or cur + cs > n:
+                break
+            if ct == 0x0001:
+                _decode_pool(cur)
+                pools_seen += 1
+            cur += cs
+    return strings
+
+
+def _classify_xray_string(s: str, source_tag: str, state: Dict[str, Any]):
+    if not s or len(s) < 3 or len(s) > 350:
+        return
+    sl = s.lower()
+
+    # 1. DEX class descriptors -> reveals real vendor & app developer packages
+    if source_tag == "dex" and s.startswith("L") and s.endswith(";"):
+        mc = XRAY_CLASS_DESC_RE.match(s)
+        if mc:
+            path = mc.group(1)
+            if not any(path.startswith(p) for p in KNOWN_3P_PKG_PREFIXES):
+                parts = path.split("/")
+                if len(parts) >= 2:
+                    pkg = ".".join(parts[: min(3, len(parts) - 1)])
+                    if len(pkg) >= 5:
+                        state["app_packages"][pkg] += 1
+            pl = path.lower()
+            if "appsquadz" in pl or "videocrypt" in pl:
+                state["signals"]["appsquadz_videocrypt"] += 1
+            if "classplus" in pl:
+                state["signals"]["classplus"] += 1
+            if "appx" in pl or "classx" in pl or "ignite" in pl:
+                state["signals"]["appx"] += 1
+            if "graphy" in pl or "spayee" in pl:
+                state["signals"]["graphy"] += 1
+            if "teachmint" in pl:
+                state["signals"]["teachmint"] += 1
+            if "edugorilla" in pl:
+                state["signals"]["edugorilla"] += 1
+            if "vdocipher" in pl:
+                state["signals"]["vdocipher_drm"] += 1
+            if "certificatepinner" in pl or "trustkit" in pl:
+                state["security_checks"].add("SSL Pinning")
+            if "rootbeer" in pl or "play/integrity" in pl:
+                state["security_checks"].add("Root/Integrity Check")
+        return
+
+    # 2. Security & Vendor signals
+    if "network_capabilities" in sl or "transport_vpn" in sl or "tun0" in sl:
+        state["security_checks"].add("VPN Detection")
+    if "goldfish" in sl or "ranchu" in sl or "generic_x86" in sl:
+        state["security_checks"].add("Emulator Detection")
+    if "su_binary" in sl or "/system/xbin/su" in sl or "magisk" in sl:
+        state["security_checks"].add("Root Detection")
+    if "appxapi" in sl or "folder_contentsv2" in sl or "courselistnewv2" in sl:
+        state["signals"]["appx"] += 5
+    if "x-access-token" in sl or "api.classplusapp.com" in sl:
+        state["signals"]["classplus"] += 5
+    if "data_model/courses" in sl or "appsquadz" in sl or "videocrypt" in sl:
+        state["signals"]["appsquadz_videocrypt"] += 5
+
+    # 3. Full URLs
+    if "http://" in sl or "https://" in sl:
+        for u in XRAY_URL_STR_RE.findall(s):
+            uc = u.rstrip(".,;\"'<>)]}")
+            orig = _extract_base_origin(uc)
+            if not orig:
+                continue
+            host = (urllib.parse.urlparse(orig).hostname or "").lower()
+            if not _is_ignored_host(host):
+                state["origins"].add(orig)
+                state["full_urls"].add(uc)
+                if any(ep in uc.lower() for ep in ("/get/", "/post/", "/v1/", "/v2/", "/api/")):
+                    state["api_hits"].add(orig)
+                cpm = re.match(r"^([a-z0-9]{3,12})\.courses\.store$", host)
+                if cpm:
+                    state["org_codes"].add(cpm.group(1))
+                    state["signals"]["classplus"] += 5
+        return
+
+    # 4. Base64 https:// URL
+    if XRAY_B64_HTTP_STR_RE.match(s):
+        try:
+            pad = "=" * ((4 - len(s) % 4) % 4)
+            dec = base64.b64decode(s + pad).decode("utf-8", "ignore").strip()
+            orig = _extract_base_origin(dec)
+            if orig and not _is_ignored_host(urllib.parse.urlparse(orig).hostname or ""):
+                state["origins"].add(orig)
+                state["full_urls"].add(dec)
+                state["api_hits"].add(orig)
+        except Exception:
+            pass
+        return
+
+    # 5. Bare hosts (XML/ARSC whitelisted hosts & DEX base hosts)
+    if XRAY_BARE_HOST_STR_RE.match(sl) and not _is_ignored_host(sl):
+        if source_tag in ("xml", "arsc"):
+            state["xml_hosts"].add(sl)
+            state["origins"].add(f"https://{sl}")
+            state.setdefault("bare_hosts", set()).add(sl)
+        elif any(k in sl for k in ("api", "app", "lms", "edu", "class", "course", "portal", "live", "exam", "learn", "study", "server", "backend", "academy", "kalam", "classx", "appx", "akamai", "teachx", "videocrypt", "appsquadz")):
+            state["origins"].add(f"https://{sl}")
+            state.setdefault("bare_hosts", set()).add(sl)
+        return
+
+    # 6. Clean Retrofit / REST relative API routes
+    if "/" in s and " " not in s and not s.endswith((".png", ".jpg", ".jpeg", ".xml", ".json", ".ttf", ".so", ".dex", ".class", ".java", ".kt", ".svg", ".webp", ".mp3", ".html")):
+        if XRAY_API_PATH_RE.match(s):
+            ep = s if s.startswith("/") else "/" + s
+            if not any(bad in ep.lower() for bad in ("google", "firebase", "android", "facebook", "razorpay", "easebuzz", "okhttp", "retrofit")):
+                state.setdefault("endpoints", set()).add(ep)
+            return
+
+    # 7. Custom HTTP Headers
+    if XRAY_CUSTOM_HDR_RE.match(s):
+        state["headers_found"].add(s)
+
+
 def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
     """
-    Synchronously scans an .apk, .xapk, or .apks file in streaming chunks (low RAM, thread-safe).
-    v3.3 Upgrades:
-    - Deep-scans custom JNI native `.so` libraries (where modern apps hide BASE_URL & AES keys)
-    - Scans extensionless small `assets/` & `res/values` files
-    - Detects APK packers/protectors (Pairip, AppSealing, Jiagu, DexProtector, RemoteConfig)
-    - Boosts domains matching `app_hint` (+200) and filters 130+ junk SDK/payment/schema domains
+    v4.0 Deep Binary APK Dissector (Render 512 MB RAM safe):
+    - Uses REAL Dalvik DEX String-Pool parser (`classes*.dex`)
+    - Uses REAL Android Binary XML & `resources.arsc` ResStringPool parser (UTF-8 + UTF-16LE)
+    - Scans custom JNI `.so` libraries, Flutter `libapp.so`, assets, and nested `.xapk`/`.apks`
+    - Frees memory after each large file (`gc.collect()`)
     """
     state: Dict[str, Any] = {
         "origins": set(),
+        "full_urls": set(),
         "api_hits": set(),
         "org_codes": set(),
+        "xml_hosts": set(),
+        "bare_hosts": set(),
+        "headers_found": set(),
+        "endpoints": set(),
+        "auth_keys": set(),
+        "client_services": set(),
+        "aes_keys": set(),
+        "aes_ivs": set(),
         "signals": defaultdict(int),
+        "app_packages": defaultdict(int),
+        "security_checks": set(),
         "framework": "Native Android",
         "files_scanned": 0,
         "inner_apks": [],
@@ -645,7 +927,6 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
         elif any("index.android.bundle" in n or "libreactnative" in n for n in names_lower):
             state["framework"] = "React Native"
 
-        # Detect APK packers / runtime protectors
         for nl in names_lower:
             if "pairip" in nl:
                 state["protections"].add("Google Play Pairip")
@@ -656,11 +937,10 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
             elif "dexprotector" in nl or "libdp" in nl:
                 state["protections"].add("DexProtector")
 
-        # Handle XAPK / APKS bundle containing nested .apk files
+        # Handle XAPK / APKS nested APKs
         if depth == 0:
             nested_apks = [n for n in names if n.lower().endswith(".apk")]
             if nested_apks:
-                # Prioritize base.apk and arm64 config apk (so native .so libs are scanned too!)
                 nested_apks.sort(
                     key=lambda n: (
                         0 if "base" in n.lower() else (1 if "arm64" in n.lower() or "armeabi" in n.lower() else 2),
@@ -689,48 +969,82 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
                                 pass
                 return
 
-        # Choose one ABI for native .so scanning so we don't scan duplicates across 4 ABIs
         has_arm64 = any(n.lower().startswith("lib/arm64-v8a/") for n in names)
         preferred_abi = "lib/arm64-v8a/" if has_arm64 else "lib/armeabi-v7a/"
 
-        priority_targets = []
         for n in names:
             nl = n.lower()
             info = zf.getinfo(n)
             if info.file_size == 0 or info.file_size > 45 * 1024 * 1024:
                 continue
-            if nl == "resources.arsc" or nl == "androidmanifest.xml":
-                priority_targets.append((0, n, True))
+
+            # A. Binary AXML (AndroidManifest.xml & res/xml/*.xml like network_security_config.xml)
+            if nl == "androidmanifest.xml" or (nl.startswith("res/xml/") and nl.endswith(".xml")):
+                state["files_scanned"] += 1
+                try:
+                    blob = zf.read(n)
+                    for s in parse_android_res_string_pools(blob):
+                        _classify_xray_string(s, "xml", state)
+                    _scan_bytes_chunk(blob, state, deep_decode=True)
+                    del blob
+                except Exception:
+                    pass
+
+            # B. resources.arsc -> True ResStringPool Parser + byte fallback
+            elif nl == "resources.arsc":
+                state["files_scanned"] += 1
+                try:
+                    blob = zf.read(n)
+                    for s in parse_android_res_string_pools(blob):
+                        _classify_xray_string(s, "arsc", state)
+                    del blob
+                    gc.collect()
+                except Exception:
+                    pass
+
+            # C. Dalvik DEX files -> True DEX String-Pool Parser + AES/Header byte scan
             elif nl.startswith("classes") and nl.endswith(".dex"):
-                priority_targets.append((1, n, True))
+                state["files_scanned"] += 1
+                try:
+                    blob = zf.read(n)
+                    for s in parse_dex_strings(blob):
+                        _classify_xray_string(s, "dex", state)
+                    # Also run targeted Appx AES / Auth-Key scan on DEX bytes
+                    _scan_bytes_chunk(blob, state, deep_decode=True)
+                    del blob
+                    gc.collect()
+                except Exception:
+                    pass
+
+            # D. Assets config/JS/JSON/env files
             elif nl.startswith("assets/"):
                 if nl.endswith((".json", ".js", ".bundle", ".txt", ".xml", ".properties", ".env", ".yaml", ".cfg", ".conf")):
-                    priority_targets.append((1, n, True))
+                    state["files_scanned"] += 1
+                    _stream_scan_zip_member(zf, n, state, deep_decode=True)
                 elif info.file_size <= 4 * 1024 * 1024 and not nl.endswith((".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf", ".mp3", ".mp4", ".ogg", ".wav", ".gif", ".svg", ".pdf")):
-                    priority_targets.append((2, n, False))
+                    state["files_scanned"] += 1
+                    _stream_scan_zip_member(zf, n, state, deep_decode=False)
+
+            # E. Custom JNI .so libraries & Flutter libapp.so
             elif nl.endswith("libapp.so") and (preferred_abi in nl or not has_arm64):
-                priority_targets.append((2, n, False))
+                state["files_scanned"] += 1
+                _stream_scan_zip_member(zf, n, state, deep_decode=False)
             elif nl.startswith(preferred_abi) and nl.endswith(".so"):
                 base_so = os.path.basename(nl)
                 if not _is_known_3p_so(base_so) and info.file_size <= 15 * 1024 * 1024:
                     state["custom_so_libs"].append(base_so)
-                    priority_targets.append((2, n, True if info.file_size <= 2 * 1024 * 1024 else False))
-            elif nl.startswith(("res/xml/", "res/raw/")) and info.file_size <= 3 * 1024 * 1024:
-                priority_targets.append((2, n, False))
-
-        priority_targets.sort(key=lambda x: x[0])
-        for _, member, deep in priority_targets[:40]:
-            state["files_scanned"] += 1
-            _stream_scan_zip_member(zf, member, state, deep_decode=deep)
+                    state["files_scanned"] += 1
+                    _stream_scan_zip_member(zf, n, state, deep_decode=(info.file_size <= 2 * 1024 * 1024))
+            elif nl.startswith("res/raw/") and info.file_size <= 3 * 1024 * 1024:
+                state["files_scanned"] += 1
+                _stream_scan_zip_member(zf, n, state, deep_decode=False)
 
     with zipfile.ZipFile(apk_path, "r") as zf:
         scan_zip_obj(zf, depth=0)
 
-    # Check if Firebase Remote Config is used (often hides dynamic API URLs)
     if any("remoteconfig" in e.lower() for e in state.get("endpoints", set())):
         state["protections"].add("Firebase RemoteConfig")
 
-    # Build normalized hint tokens from app name / package id (e.g. "com.kalam" -> ["kalam"])
     hint_tokens = [
         t for t in re.split(r"[^a-z0-9]+", (app_hint or "").lower())
         if len(t) >= 3 and t not in ("com", "org", "net", "app", "apk", "edu", "academy", "classes", "coaching", "live", "pro", "android", "in")
@@ -747,22 +1061,31 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
             sc += 180
         if hint_tokens and any(ht in ol for ht in hint_tokens):
             sc += 175
+        if (urllib.parse.urlparse(orig).hostname or "").lower() in state["xml_hosts"]:
+            sc += 120
         if orig in state["api_hits"]:
             sc += 50
-        if "api." in ol or "api-" in ol or "backend" in ol or "server" in ol or "app." in ol:
+        if "api." in ol or "api-" in ol or "backend" in ol or "server" in ol or "app." in ol or "lms." in ol:
             sc += 35
         if any(k in ol for k in ("cdn.", "static.", "media.", "img.", "images.", "assets.", "storage.")):
             sc -= 40
         return sc
 
-    # Double-filter origins with updated IGNORED_SDK_DOMAINS
     clean_origins = [
         o for o in state["origins"]
         if not _is_ignored_host(urllib.parse.urlparse(o).hostname or "")
     ]
     ranked_origins = sorted(clean_origins, key=score_origin, reverse=True)
+    top_pkgs = sorted(state["app_packages"].items(), key=lambda x: x[1], reverse=True)[:12]
+    ranked_urls = sorted(
+        [u for u in state["full_urls"] if not _is_ignored_host(urllib.parse.urlparse(u).hostname or "")],
+        key=lambda u: score_origin(_extract_base_origin(u)),
+        reverse=True,
+    )
+
     return {
-        "origins": ranked_origins[:25],
+        "origins": ranked_origins[:30],
+        "full_urls": ranked_urls[:80],
         "org_codes": sorted(state["org_codes"])[:15],
         "signals": dict(state["signals"]),
         "framework": state["framework"],
@@ -771,10 +1094,14 @@ def inspect_apk_file_sync(apk_path: str, app_hint: str = "") -> Dict[str, Any]:
         "client_services": sorted(state.get("client_services", set()))[:10],
         "aes_keys": sorted(state.get("aes_keys", set()))[:10],
         "aes_ivs": sorted(state.get("aes_ivs", set()))[:10],
-        "endpoints": sorted(state.get("endpoints", set()))[:80],
+        "endpoints": sorted(state.get("endpoints", set()))[:150],
         "protections": sorted(state["protections"]),
+        "security_checks": sorted(state["security_checks"]),
         "custom_so_libs": sorted(set(state["custom_so_libs"]))[:12],
         "bare_hosts": sorted(state.get("bare_hosts", set()))[:25],
+        "xml_hosts": sorted(state.get("xml_hosts", set()))[:25],
+        "headers_found": sorted(state.get("headers_found", set()))[:25],
+        "top_app_packages": [f"{p} ({cnt} classes)" for p, cnt in top_pkgs],
     }
 
 
@@ -878,6 +1205,11 @@ async def probe_and_verify_discovery(
         "protections": scan.get("protections", []),
         "custom_so_libs": scan.get("custom_so_libs", []),
         "bare_hosts": scan.get("bare_hosts", []),
+        "xml_hosts": scan.get("xml_hosts", []),
+        "full_urls": scan.get("full_urls", []),
+        "headers_found": scan.get("headers_found", []),
+        "security_checks": scan.get("security_checks", []),
+        "top_app_packages": scan.get("top_app_packages", []),
     }
 
     # 1. Probe Appx / ClassX candidates first (any origin that responds to Appx endpoints with valid JSON)
@@ -1782,6 +2114,484 @@ class ClassplusCourseExtractor:
         return dict(self.folders)
 
 
+
+# ============================================================
+# PHYSICS WALLAH (PW) & CAREERWILL (CW) INTEGRATED MODULES (v4.0)
+# ============================================================
+def make_pw_headers(token: str = "") -> Dict[str, str]:
+    h = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "client-id": "5eb393ee95fab7468a79d189",
+        "client-type": "WEB",
+        "client-version": "2.1.0",
+        "randomid": str(uuid.uuid4()),
+        "Origin": "https://www.pw.live",
+        "Referer": "https://www.pw.live/",
+    }
+    if token:
+        tok = token.strip()
+        h["Authorization"] = tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+    return h
+
+
+async def pw_login_flow(
+    session: aiohttp.ClientSession,
+    chat_id: int,
+    user_id: int,
+    status_msg: Message,
+) -> str:
+    creds = await ask_user(
+        chat_id,
+        user_id,
+        status_msg,
+        "**🟣 Physics Wallah (PW) Login**\n\n"
+        "Koi bhi 1 format bhejein:\n"
+        "1️⃣ **10-digit Mobile Number** (OTP login ke liye, e.g. `9876543210`)\n"
+        "2️⃣ **Direct PW Bearer Token** (Chrome DevTools -> `localStorage.getItem('TOKEN')`)",
+    )
+    if not creds:
+        return ""
+    if len(creds) > 50 and not creds.isdigit():
+        return creds.replace("Bearer ", "").replace("bearer ", "").strip()
+
+    if creds.isdigit() and len(creds) == 10:
+        hdrs = make_pw_headers()
+        await safe_edit(status_msg, f"📲 PW OTP `{creds}` par bheja ja raha hai...")
+        try:
+            async with session.post(
+                "https://api.penpencil.co/v1/users/get-otp?smsType=0&fallback=true",
+                headers=hdrs,
+                json={"username": creds, "countryCode": "+91", "organizationId": "5eb393ee95fab7468a79d189"},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status not in (200, 201):
+                    txt = await resp.text(errors="ignore")
+                    await safe_edit(status_msg, f"⚠️ PW OTP send fail (`HTTP {resp.status}`): `{txt[:140]}`\nDirect Bearer Token se try karein.")
+                    return ""
+
+            otp = await ask_user(chat_id, user_id, status_msg, f"📲 `{creds}` par aaya hua **PW OTP** bhejein:")
+            if not otp:
+                return ""
+
+            form_data = {
+                "username": creds,
+                "otp": otp.strip(),
+                "client_id": "system-admin",
+                "client_secret": "my-secret",
+                "grant_type": "password",
+                "organizationId": "5eb393ee95fab7468a79d189",
+                "latitude": "0",
+                "longitude": "0",
+            }
+            async with session.post(
+                "https://api.penpencil.co/v3/oauth/token",
+                headers={k: v for k, v in hdrs.items() if k.lower() != "content-type"},
+                data=form_data,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as vresp:
+                js = await vresp.json(content_type=None)
+                tok = ((js or {}).get("data") or {}).get("access_token") or (js or {}).get("access_token") or ""
+                if tok:
+                    return tok
+                await safe_edit(status_msg, f"❌ PW OTP verify fail: `{(js or {}).get('error', js)}`")
+        except Exception as e:
+            await safe_edit(status_msg, f"❌ PW login error: `{str(e)[:140]}`")
+    return ""
+
+
+async def pw_fetch_batches(session: aiohttp.ClientSession, token: str) -> List[Dict[str, Any]]:
+    hdrs = make_pw_headers(token)
+    batches: Dict[str, Dict[str, Any]] = {}
+    urls = [
+        "https://api.penpencil.co/v3/batches/my-batches?mode=1&amount=paid&page=1",
+        "https://api.penpencil.co/v3/batches/my-batches?mode=1&amount=free&page=1",
+        "https://api.penpencil.co/v3/batches/all-batches?page=1&limit=50",
+    ]
+
+    async def _get(u: str):
+        try:
+            async with session.get(u, headers=hdrs, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                return await r.json(content_type=None)
+        except Exception:
+            return None
+
+    res_list = await asyncio.gather(*(_get(u) for u in urls), return_exceptions=True)
+    for idx, js in enumerate(res_list):
+        if not isinstance(js, dict):
+            continue
+        for b in (js.get("data") or []):
+            if not isinstance(b, dict):
+                continue
+            bid = str(b.get("_id") or b.get("id") or "").strip()
+            slug = str(b.get("slug") or bid).strip()
+            name = clean_title(b.get("name"), bid)
+            if bid and bid not in batches:
+                batches[bid] = {
+                    "id": bid,
+                    "slug": slug,
+                    "name": name,
+                    "purchased": idx in (0, 1) or bool(b.get("isPurchased")),
+                }
+    return list(batches.values())
+
+
+class PWCourseExtractor:
+    def __init__(self, session: aiohttp.ClientSession, batch_id: str, batch_slug: str, batch_name: str, token: str, progress_cb=None):
+        self.session = session
+        self.batch_id = batch_id
+        self.batch_slug = batch_slug or batch_id
+        self.batch_name = batch_name
+        self.headers = make_pw_headers(token)
+        self.sem = asyncio.Semaphore(min(8, config.MAX_CONCURRENCY))
+        self.progress_cb = progress_cb
+        self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        self.seen_urls: Set[str] = set()
+        self.stats = {"folders": 0, "videos": 0, "pdfs": 0, "images": 0, "failed": 0}
+        self.last_http_note = ""
+        self._last_progress = 0.0
+
+    async def notify(self, stage: str):
+        if self.progress_cb and (time.time() - self._last_progress >= 3.0):
+            self._last_progress = time.time()
+            await self.progress_cb(stage, self.stats)
+
+    def add_item(self, folder: str, title: str, url: str, itype: str):
+        if not url:
+            return
+        k = f"{folder}||{url}"
+        if k in self.seen_urls:
+            return
+        self.seen_urls.add(k)
+        self.folders[folder].append({"title": clean_title(title), "url": url, "type": itype})
+        if itype == "VIDEO":
+            self.stats["videos"] += 1
+        elif itype == "PDF":
+            self.stats["pdfs"] += 1
+        else:
+            self.stats["images"] += 1
+
+    async def _get_json(self, url: str) -> Optional[Dict[str, Any]]:
+        try:
+            async with self.sem:
+                async with self.session.get(url, headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                    js = await r.json(content_type=None)
+                    if r.status != 200 and isinstance(js, dict):
+                        self.last_http_note = str(js.get("error", {}).get("message") or f"HTTP {r.status}")[:100]
+                    return js if isinstance(js, dict) else None
+        except Exception:
+            return None
+
+    async def run(self) -> Dict[str, List[Dict[str, str]]]:
+        det = await self._get_json(f"https://api.penpencil.co/v3/batches/{self.batch_slug}/details")
+        subjects = ((det or {}).get("data") or {}).get("subjects") or []
+        if not subjects:
+            det2 = await self._get_json(f"https://api.penpencil.co/v3/batches/{self.batch_id}/details")
+            subjects = ((det2 or {}).get("data") or {}).get("subjects") or []
+
+        async def handle_subject(subj: Dict[str, Any]):
+            s_slug = subj.get("slug") or subj.get("_id")
+            s_name = clean_title(subj.get("subject") or subj.get("name"), str(s_slug))
+            topics_all: List[Dict[str, Any]] = []
+            for page in range(1, 15):
+                tjs = await self._get_json(f"https://api.penpencil.co/v2/batches/{self.batch_slug}/subject/{s_slug}/topics?page={page}")
+                tdata = (tjs or {}).get("data") or []
+                if not isinstance(tdata, list) or not tdata:
+                    break
+                topics_all.extend(tdata)
+                if len(tdata) < 15:
+                    break
+
+            async def handle_topic(top: Dict[str, Any]):
+                t_slug = top.get("slug") or top.get("_id")
+                t_name = clean_title(top.get("name"), str(t_slug))
+                folder = f"{s_name} / {t_name}"
+                self.stats["folders"] += 1
+                await self.notify("Scanning PW Topics")
+
+                for ctype in ("videos", "notes", "DppNotes"):
+                    for page in range(1, 15):
+                        cjs = await self._get_json(
+                            f"https://api.penpencil.co/v2/batches/{self.batch_slug}/subject/{s_slug}/contents"
+                            f"?page={page}&contentType={ctype}&tag={urllib.parse.quote(str(t_slug))}"
+                        )
+                        items = (cjs or {}).get("data") or []
+                        if not isinstance(items, list) or not items:
+                            break
+                        for it in items:
+                            if not isinstance(it, dict):
+                                continue
+                            title = clean_title(it.get("topic") or it.get("name"), "Lecture")
+                            if ctype == "videos":
+                                vdet = it.get("videoDetails") or {}
+                                vurl = it.get("url") or vdet.get("videoUrl") or vdet.get("embedCode") or ""
+                                if vurl:
+                                    self.add_item(folder, title, vurl, "VIDEO")
+                                else:
+                                    self.stats["failed"] += 1
+                            for hw in (it.get("homeworkIds") or []):
+                                if not isinstance(hw, dict):
+                                    continue
+                                for att in (hw.get("attachmentIds") or []):
+                                    if isinstance(att, dict) and att.get("baseUrl") and att.get("key"):
+                                        pdf_u = f"{att['baseUrl'].rstrip('/')}/{att['key'].lstrip('/')}"
+                                        self.add_item(folder, att.get("name") or f"{title} Notes", pdf_u, "PDF")
+                        if len(items) < 15:
+                            break
+                    await self.notify("Extracting PW Content")
+
+            await asyncio.gather(*(handle_topic(t) for t in topics_all), return_exceptions=True)
+
+        await asyncio.gather(*(handle_subject(s) for s in subjects), return_exceptions=True)
+        return dict(self.folders)
+
+
+def make_cw_headers(token: str = "") -> Dict[str, str]:
+    h = {
+        "User-Agent": "okhttp/4.9.1",
+        "Accept": "application/json",
+        "appver": "400",
+        "apptype": "android",
+    }
+    if token:
+        h["token"] = token.strip()
+        h["Authorization"] = f"Bearer {token.strip()}"
+    return h
+
+
+async def cw_login_flow(
+    session: aiohttp.ClientSession,
+    chat_id: int,
+    user_id: int,
+    status_msg: Message,
+) -> str:
+    creds = await ask_user(
+        chat_id,
+        user_id,
+        status_msg,
+        "**🟠 Careerwill (CW) Login**\n\n"
+        "Koi bhi 1 format bhejein:\n"
+        "1️⃣ **Email/Phone + Password:** `you@email.com*yourpassword`\n"
+        "2️⃣ **Direct CW Token** (agar browser/app se copy kiya ho)",
+    )
+    if not creds:
+        return ""
+    if "*" not in creds and len(creds) > 30:
+        return creds.strip()
+
+    if "*" in creds:
+        email, pwd = [x.strip() for x in creds.split("*", 1)]
+        payload = {
+            "deviceType": "android",
+            "password": pwd,
+            "deviceIMEI": uuid.uuid4().hex[:16],
+            "deviceModel": "Pixel 7",
+            "deviceVersion": "13",
+            "email": email,
+            "deviceToken": "",
+        }
+        for ep in (
+            "https://elearn.crwilladmin.com/api/v6/login-other",
+            "https://elearn.crwilladmin.com/api/v5/login-other",
+        ):
+            try:
+                async with session.post(ep, headers=make_cw_headers(), json=payload, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                    js = await r.json(content_type=None)
+                    tok = ((js or {}).get("data") or {}).get("token") or ""
+                    if tok:
+                        return tok
+            except Exception:
+                pass
+        await safe_edit(status_msg, "❌ Careerwill login fail hua. Credentials ya direct Token check karein.")
+    return ""
+
+
+async def cw_fetch_batches(session: aiohttp.ClientSession, token: str) -> List[Dict[str, Any]]:
+    hdrs = make_cw_headers(token)
+    for ep in (
+        "https://elearn.crwilladmin.com/api/v6/my-batch",
+        "https://elearn.crwilladmin.com/api/v5/my-batch",
+    ):
+        try:
+            async with session.get(ep, headers=hdrs, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                js = await r.json(content_type=None)
+                bdata = ((js or {}).get("data") or {}).get("batchData") or (js or {}).get("data") or []
+                if isinstance(bdata, list) and bdata:
+                    out = []
+                    for b in bdata:
+                        if isinstance(b, dict) and b.get("id"):
+                            out.append({
+                                "id": str(b["id"]),
+                                "name": clean_title(b.get("batchName") or b.get("name"), str(b["id"])),
+                                "instructor": b.get("instructorName", ""),
+                            })
+                    if out:
+                        return out
+        except Exception:
+            pass
+    return []
+
+
+class CWCourseExtractor:
+    def __init__(self, session: aiohttp.ClientSession, batch_id: str, batch_name: str, token: str, progress_cb=None):
+        self.session = session
+        self.batch_id = str(batch_id)
+        self.batch_name = batch_name
+        self.headers = make_cw_headers(token)
+        self.sem = asyncio.Semaphore(min(8, config.MAX_CONCURRENCY))
+        self.progress_cb = progress_cb
+        self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        self.seen_urls: Set[str] = set()
+        self.stats = {"folders": 0, "videos": 0, "pdfs": 0, "images": 0, "failed": 0}
+        self.last_http_note = ""
+        self._last_progress = 0.0
+
+    async def notify(self, stage: str):
+        if self.progress_cb and (time.time() - self._last_progress >= 3.0):
+            self._last_progress = time.time()
+            await self.progress_cb(stage, self.stats)
+
+    def add_item(self, folder: str, title: str, url: str, itype: str):
+        if not url:
+            return
+        k = f"{folder}||{url}"
+        if k in self.seen_urls:
+            return
+        self.seen_urls.add(k)
+        self.folders[folder].append({"title": clean_title(title), "url": url, "type": itype})
+        if itype == "VIDEO":
+            self.stats["videos"] += 1
+        elif itype == "PDF":
+            self.stats["pdfs"] += 1
+
+    async def _get_json(self, url: str) -> Optional[Dict[str, Any]]:
+        try:
+            async with self.sem:
+                async with self.session.get(url, headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                    js = await r.json(content_type=None)
+                    if r.status != 200 and isinstance(js, dict):
+                        self.last_http_note = str(js.get("responseMessage") or f"HTTP {r.status}")[:100]
+                    return js if isinstance(js, dict) else None
+        except Exception:
+            return None
+
+    async def run(self) -> Dict[str, List[Dict[str, str]]]:
+        tjs = await self._get_json(f"https://elearn.crwilladmin.com/api/v6/batch-topic/{self.batch_id}?type=class")
+        topics = ((tjs or {}).get("data") or {}).get("batch_topic") or []
+
+        async def handle_topic(top: Dict[str, Any]):
+            tid = str(top.get("id") or "")
+            tname = clean_title(top.get("topicName"), f"Topic {tid}")
+            self.stats["folders"] += 1
+            await self.notify("Scanning Careerwill Topics")
+
+            # Videos
+            cjs = await self._get_json(f"https://elearn.crwilladmin.com/api/v6/batch-detail/{self.batch_id}?topicId={tid}")
+            classes = ((cjs or {}).get("data") or {}).get("class_list", {}).get("classes") or []
+            for cl in classes:
+                if not isinstance(cl, dict):
+                    continue
+                title = clean_title(cl.get("lessonName"), "Class")
+                lu = str(cl.get("lessonUrl") or "").strip()
+                if not lu:
+                    self.stats["failed"] += 1
+                    continue
+                if lu.startswith(("http://", "https://")):
+                    self.add_item(tname, title, lu, "VIDEO")
+                elif cl.get("lessonExt") == "youtube" or re.fullmatch(r"[A-Za-z0-9_-]{11}", lu):
+                    self.add_item(tname, title, f"https://youtu.be/{lu}", "VIDEO")
+                else:
+                    # Brightcove / CW video ID
+                    self.add_item(tname, title, f"https://edge.api.brightcove.com/playback/v1/accounts/6206459123001/videos/{lu}", "VIDEO")
+
+            # Notes / PDFs
+            njs = await self._get_json(f"https://elearn.crwilladmin.com/api/v6/batch-notes/{self.batch_id}?type=notes&topicId={tid}")
+            notes = ((njs or {}).get("data") or {}).get("notesDetails") or []
+            for nt in notes:
+                if isinstance(nt, dict) and nt.get("docUrl"):
+                    self.add_item(tname, nt.get("docTitle") or "Notes", str(nt["docUrl"]), "PDF")
+
+            await self.notify("Extracting CW Classes")
+
+        await asyncio.gather(*(handle_topic(t) for t in topics), return_exceptions=True)
+        return dict(self.folders)
+
+
+async def send_blueprint_files(chat_id: int, user_id: int, detected: Dict[str, Any]):
+    """Sends BOTH clean human-readable `_API_BLUEPRINT.txt` and machine-readable `_API_BLUEPRINT.json`."""
+    safe_app = sanitize_filename(detected.get("app_name", "app"), 40)
+    ts = int(time.time())
+    txt_p = f"bp_{user_id}_{ts}.txt"
+    json_p = f"bp_{user_id}_{ts}.json"
+    sigs = detected.get("signals", {})
+    sig_str = ", ".join(f"{k}:{v}" for k, v in sigs.items() if v > 0) or "Custom / Proprietary"
+    prots = ", ".join(detected.get("protections", [])) or "None"
+    sec = ", ".join(detected.get("security_checks", [])) or "None"
+    so_libs = ", ".join(detected.get("custom_so_libs", [])) or "None"
+
+    lines = [
+        "============================================================",
+        f" APK DEEP API BLUEPRINT (v4.0) : {detected.get('app_name', 'App')}",
+        "============================================================",
+        f"Framework        : {detected.get('framework')}",
+        f"Detected Vendors : {sig_str}",
+        f"Protections      : {prots}",
+        f"Security Checks  : {sec}",
+        f"Custom .so Libs  : {so_libs}",
+        f"Custom Headers   : {', '.join(detected.get('headers_found', [])) or str(detected.get('custom_headers', {}))}",
+        f"Classplus Codes  : {', '.join(detected.get('org_codes', [])) or 'None'}",
+        "",
+        "--- TOP APP PACKAGES (WHO BUILT THIS APP) ---",
+        *(detected.get("top_app_packages", []) or ["(None)"]),
+        "",
+        "--- XML WHITELISTED HOSTS (Manifest / network_security_config) ---",
+        *(detected.get("xml_hosts", []) or ["(None)"]),
+        "",
+        "--- RANKED BACKEND BASE DOMAINS (JUNK FILTERED) ---",
+        *(detected.get("candidates", []) or ["(None)"]),
+        "",
+        "--- BARE HOSTS ---",
+        *(detected.get("bare_hosts", []) or ["(None)"]),
+        "",
+        "--- FULL API URLS FOUND ---",
+        *(detected.get("full_urls", [])[:60] or ["(None)"]),
+        "",
+        "--- RETROFIT / REST RELATIVE ENDPOINTS (FROM DEX STRING POOL) ---",
+        *(detected.get("endpoints", [])[:120] or ["(None)"]),
+    ]
+
+    try:
+        with open(txt_p, "w", encoding="utf-8") as tf:
+            tf.write("\n".join(lines) + "\n")
+        with open(json_p, "w", encoding="utf-8") as jf:
+            json.dump(detected, jf, indent=2, ensure_ascii=False)
+        with open(txt_p, "rb") as tf:
+            await bot.send_document(
+                chat_id,
+                document=tf,
+                file_name=f"{safe_app}_API_BLUEPRINT.txt",
+                caption="🔬 **Deep Binary DEX + AXML/ARSC API Blueprint (TXT)**",
+            )
+        with open(json_p, "rb") as jf:
+            await bot.send_document(
+                chat_id,
+                document=jf,
+                file_name=f"{safe_app}_API_BLUEPRINT.json",
+                caption="📦 **API Blueprint (JSON)**",
+            )
+    except Exception as e:
+        logger.warning(f"Blueprint send failed: {e}")
+    finally:
+        for p in (txt_p, json_p):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+
 # ============================================================
 # EXPORT GENERATORS (TXT + JSON + OFFLINE DARK HTML VIEWER)
 # ============================================================
@@ -2394,27 +3204,42 @@ async def start_cmd(client: Client, message: Message):
     )
 
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 Auto-Detect Any App (APK / Website / Name)", callback_data="flow_auto")],
-        [InlineKeyboardButton("📂 My Auto-Saved Apps", callback_data="flow_saved")],
-        [InlineKeyboardButton("🔐 Appx / ClassX (With Login / OTP)", callback_data="appx_auth")],
-        [InlineKeyboardButton("⚡ Appx / ClassX (Public / All Categories)", callback_data="appx_public")],
-        [InlineKeyboardButton("🔎 Auto Course ID Scanner (/scanid)", callback_data="appx_scanid")],
-        [InlineKeyboardButton("🎯 Direct Course ID / Share Link", callback_data="appx_direct_id")],
-        [InlineKeyboardButton("🧹 Clear Saved Login Token", callback_data="clear_auth")],
+        [InlineKeyboardButton("🚀 Auto-Detect Any App (Play Store / APK / Site)", callback_data="flow_auto")],
+        [
+            InlineKeyboardButton("🔬 Deep APK X-Ray (/xray)", callback_data="flow_xray"),
+            InlineKeyboardButton("📂 Saved Apps (/apps)", callback_data="flow_saved"),
+        ],
+        [
+            InlineKeyboardButton("🔐 Appx Login", callback_data="appx_auth"),
+            InlineKeyboardButton("⚡ Appx Public", callback_data="appx_public"),
+        ],
+        [
+            InlineKeyboardButton("🔎 Appx ID Scan", callback_data="appx_scanid"),
+            InlineKeyboardButton("🎯 Direct ID", callback_data="appx_direct_id"),
+        ],
+        [
+            InlineKeyboardButton("🟦 Classplus (/cp)", callback_data="flow_cp"),
+            InlineKeyboardButton("🟣 Physics Wallah (/pw)", callback_data="flow_pw"),
+        ],
+        [
+            InlineKeyboardButton("🟠 Careerwill (/cw)", callback_data="flow_cw"),
+            InlineKeyboardButton("🧹 Clear Login", callback_data="clear_auth"),
+        ],
     ])
 
     await message.reply_text(
-        "**🤖 Universal Coaching Auto-Extractor v3.4 (X-Ray Pro)**\n"
+        "**🤖 All-in-One Universal Extractor & Deep X-Ray v4.0**\n"
         f"Status: {auth_status}\n\n"
-        "🔥 **Zero-Hassle Mode:** Seedha **Play Store Link** (Sabse Fast!), **Direct APK / Drive Link**, ya **`.apk` file** yahan bhej dein — "
-        "bot live progress + auto-heal ke saath API URL / OrgCode nikal kar aapke Phone + OTP se login karega!\n\n"
-        "• Commands: `/auto` | `/status` | `/apps` | `/login` | `/public` | `/scanid` | `/id` | `/cancel`\n"
-        "• Supports: **Appx / ClassX / Akamai / TeachX** + **Classplus**",
+        "🔥 **All-in-One Engines Built-In:**\n"
+        "• **Appx / ClassX / Akamai / TeachX** (`/login`, `/public`, `/scanid`, `/id`)\n"
+        "• **Classplus** (`/cp`) • **Physics Wallah** (`/pw`) • **Careerwill** (`/cw`)\n"
+        "• **Built-in Binary DEX + AXML/ARSC APK X-Ray** (`/xray` ya `/auto` — seedha Play Store link / `.apk` bhejein!)\n\n"
+        "• Utility: `/apps` | `/status` | `/cancel`",
         reply_markup=kb,
     )
 
 
-@bot.on_message(filters.command(["auto", "apps", "public", "login", "id", "scanid"]) & filters.private)
+@bot.on_message(filters.command(["auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "pw", "cw"]) & filters.private)
 async def direct_cmd(client: Client, message: Message):
     uid = message.from_user.id
     if not is_authorized(uid):
@@ -2425,9 +3250,17 @@ async def direct_cmd(client: Client, message: Message):
         return
     cmd = message.command[0].lower()
     if cmd == "auto":
-        task = asyncio.create_task(run_universal_auto_flow(message, uid, initial_doc_msg=None))
+        task = asyncio.create_task(run_universal_auto_flow(message, uid, initial_doc_msg=None, xray_only=False))
+    elif cmd == "xray":
+        task = asyncio.create_task(run_universal_auto_flow(message, uid, initial_doc_msg=None, xray_only=True))
     elif cmd == "apps":
         task = asyncio.create_task(run_saved_apps_flow(message, uid))
+    elif cmd == "cp":
+        task = asyncio.create_task(run_direct_classplus_flow(message, uid))
+    elif cmd == "pw":
+        task = asyncio.create_task(run_pw_flow(message, uid))
+    elif cmd == "cw":
+        task = asyncio.create_task(run_cw_flow(message, uid))
     else:
         mode = "auth" if cmd == "login" else ("direct_id" if cmd == "id" else ("scanid" if cmd == "scanid" else "public"))
         task = asyncio.create_task(run_appx_flow(message, uid, mode))
@@ -2481,7 +3314,7 @@ async def clear_auth_cb(client: Client, cq: CallbackQuery):
     await cq.answer("Saved login token clear ho gaya!", show_alert=True)
 
 
-@bot.on_callback_query(filters.regex("^(flow_auto|flow_saved|appx_(public|auth|direct_id|scanid))$"))
+@bot.on_callback_query(filters.regex("^(flow_(auto|xray|saved|cp|pw|cw)|appx_(public|auth|direct_id|scanid))$"))
 async def menu_cb(client: Client, cq: CallbackQuery):
     try:
         uid = cq.from_user.id
@@ -2494,9 +3327,17 @@ async def menu_cb(client: Client, cq: CallbackQuery):
 
         await cq.answer("Starting...")
         if cq.data == "flow_auto":
-            task = asyncio.create_task(run_universal_auto_flow(cq.message, uid, initial_doc_msg=None))
+            task = asyncio.create_task(run_universal_auto_flow(cq.message, uid, initial_doc_msg=None, xray_only=False))
+        elif cq.data == "flow_xray":
+            task = asyncio.create_task(run_universal_auto_flow(cq.message, uid, initial_doc_msg=None, xray_only=True))
         elif cq.data == "flow_saved":
             task = asyncio.create_task(run_saved_apps_flow(cq.message, uid))
+        elif cq.data == "flow_cp":
+            task = asyncio.create_task(run_direct_classplus_flow(cq.message, uid))
+        elif cq.data == "flow_pw":
+            task = asyncio.create_task(run_pw_flow(cq.message, uid))
+        elif cq.data == "flow_cw":
+            task = asyncio.create_task(run_cw_flow(cq.message, uid))
         else:
             mode = cq.data.replace("appx_", "")
             task = asyncio.create_task(run_appx_flow(cq.message, uid, mode))
@@ -2536,7 +3377,7 @@ async def apk_document_handler(client: Client, message: Message):
 
 
 @bot.on_message(
-    filters.private & filters.text & ~filters.command(["start", "help", "status", "cancel", "auto", "apps", "public", "login", "id", "scanid"]),
+    filters.private & filters.text & ~filters.command(["start", "help", "status", "cancel", "auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "pw", "cw"]),
     group=1,
 )
 async def user_input_router(client: Client, message: Message):
@@ -2932,10 +3773,10 @@ async def send_extraction_exports(
 # ============================================================
 # FLOW 1: UNIVERSAL AUTO-DETECT FLOW (APK / WEBSITE / NAME)
 # ============================================================
-async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None):
+async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None, xray_only: bool = False):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **Universal Auto-Engine v3.4** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="Universal Auto-Engine v3.4")
+    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.0** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.0")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -2947,7 +3788,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v3.4 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v4.0 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -3033,7 +3874,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                         force=True,
                     )
                     detected = await auto_resolve_by_app_name(session, clean_guess, tracker)
-                    if not detected.get("verified"):
+                    if xray_only or not detected.get("verified"):
                         await safe_edit(
                             status_msg,
                             f"🛡️ **Auto-Heal Report (`{fname}`)**\n\n"
@@ -3176,51 +4017,21 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
                 ep_txt = "\n".join(f"• `{e}`" for e in eps[:6])
 
                 extra_sec = f"\n\n**API Routes Found:**\n{ep_txt}" if ep_txt else ""
-                # Write full X-Ray dump file so zero intel is lost
-                xray_path = f"xray_{user_id}_{int(time.time())}.txt"
-                try:
-                    with open(xray_path, "w", encoding="utf-8") as xf:
-                        xf.write(f"APP: {detected.get('app_name', 'App')}\n")
-                        xf.write(f"FRAMEWORK: {detected.get('framework')}\n")
-                        xf.write(f"SIGNALS: {sig_str}\n")
-                        xf.write(f"PROTECTIONS: {prots}\n")
-                        xf.write(f"CUSTOM_SO_LIBS: {', '.join(detected.get('custom_so_libs', []))}\n")
-                        xf.write(f"CUSTOM_HEADERS: {detected.get('custom_headers', {})}\n\n")
-                        xf.write("=== CLEAN DOMAINS ===\n")
-                        for u in detected.get("candidates", []):
-                            xf.write(f"{u}\n")
-                        xf.write("\n=== BARE HOSTS (BuildConfig / network_security_config) ===\n")
-                        for bh in detected.get("bare_hosts", []):
-                            xf.write(f"{bh}\n")
-                        xf.write("\n=== API ROUTES / ENDPOINTS ===\n")
-                        for ep in detected.get("endpoints", []):
-                            xf.write(f"{ep}\n")
-                    with open(xray_path, "rb") as xf:
-                        await bot.send_document(
-                            chat_id,
-                            document=xf,
-                            file_name=f"{sanitize_filename(detected.get('app_name', 'app'))}_xray_report.txt",
-                            caption="🔬 Full Deep X-Ray Dump (Custom Backend Intel)",
-                        )
-                except Exception:
-                    pass
-                finally:
-                    if os.path.exists(xray_path):
-                        try:
-                            os.remove(xray_path)
-                        except OSError:
-                            pass
-
+                await send_blueprint_files(chat_id, user_id, detected)
+                pkg_top = ", ".join(detected.get("top_app_packages", [])[:3]) or "Unknown"
+                xml_h = ", ".join(detected.get("xml_hosts", [])[:5]) or "None"
+                sec_chk = ", ".join(detected.get("security_checks", [])) or "None"
                 await safe_edit(
                     status_msg,
-                    f"🔬 **Deep APK X-Ray Report (`{detected.get('app_name', 'App')}`)**\n"
-                    f"• **Framework:** `{detected.get('framework')}`\n"
-                    f"• **Detected Vendor/Backend:** `{sig_str}`\n"
-                    f"• **Protection/Packer:** `{prots}`\n"
-                    f"• **Custom Native `.so`:** `{so_libs}`\n\n"
-                    f"**Clean App Domains:**\n{cands_txt}{extra_sec}\n\n"
-                    "📄 Upar bheji hui **`_xray_report.txt`** file mein is app ke saare hidden hosts aur API routes nikal aaye hain.\n"
-                    "Ye app standard Appx/Classplus nahi hai — is report ko bhej dein taaki isi app ke custom backend ka exact module joda ja sake!",
+                    f"🔬 **Binary DEX + AXML X-Ray Blueprint (`{detected.get('app_name', 'App')}`)**\n"
+                    f"• **Framework:** `{detected.get('framework')}` | **Vendor:** `{sig_str}`\n"
+                    f"• **App Packages:** `{pkg_top}`\n"
+                    f"• **XML Whitelisted Hosts:** `{xml_h}`\n"
+                    f"• **Protections:** `{prots}` | **Security:** `{sec_chk}`\n"
+                    f"• **Custom `.so`:** `{so_libs}`\n\n"
+                    f"**Top Backend Domains:**\n{cands_txt}{extra_sec}\n\n"
+                    "📄 Upar **`_API_BLUEPRINT.txt`** aur **`.json`** bhej di gayi hai!\n"
+                    "Is blueprint ko share kar dein taaki is app ke exact custom endpoints ka direct module add ho sake.",
                 )
                 return
 
@@ -3842,7 +4653,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v3.4 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v4.0 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -3864,6 +4675,203 @@ async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
         PENDING_INPUTS.pop(user_id, None)
 
 
+
+# ============================================================
+# FLOW 3: DIRECT CLASSPLUS (/cp), PHYSICS WALLAH (/pw), CAREERWILL (/cw)
+# ============================================================
+async def run_direct_classplus_flow(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🟦 **Classplus Direct Engine v4.0** start ho raha hai...")
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+    connector = aiohttp.TCPConnector(limit=50, ssl=False)
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            oc = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                "**🟦 Classplus Direct Mode (`/cp`)**\n\n"
+                "Coaching ka **Org Code** (3–8 letters, e.g. `abcde`) ya `.courses.store` link bhejein:",
+            )
+            if not oc:
+                return
+            m_store = re.search(r"https?://([a-zA-Z0-9]{3,15})\.courses\.store", oc, re.IGNORECASE)
+            org_code = (m_store.group(1) if m_store else oc).strip().lower()
+
+            await safe_edit(status_msg, f"🔎 Classplus Org Code `{org_code}` verify ho raha hai...")
+            async with session.get(
+                f"https://api.classplusapp.com/v2/orgs/{org_code}",
+                headers={"api-version": "28", "region": "IN"},
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as r:
+                js = await r.json(content_type=None)
+                d = (js or {}).get("data") or {}
+                if not d.get("orgId"):
+                    await safe_edit(status_msg, f"❌ Invalid Classplus Org Code: `{org_code}`")
+                    return
+                org_id = str(d["orgId"])
+                app_name = d.get("orgName") or org_code.upper()
+                save_discovered_app({
+                    "app_name": app_name,
+                    "platform": "classplus",
+                    "api": "https://api.classplusapp.com",
+                    "org_code": org_code,
+                    "org_id": org_id,
+                })
+                await continue_classplus_pipeline(session, chat_id, user_id, status_msg, app_name, org_code, org_id)
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
+    except Exception as e:
+        logger.exception("Classplus direct flow error:")
+        await safe_edit(status_msg, f"❌ Error: `{str(e)[:350]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_pw_flow(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🟣 **Physics Wallah (PW) Engine v4.0** start ho raha hai...")
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+    connector = aiohttp.TCPConnector(limit=50, ssl=False)
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            token = ""
+            saved = USER_SESSIONS.get(user_id)
+            if saved and saved.get("platform") == "pw" and saved.get("token"):
+                use_s = await ask_user(chat_id, user_id, status_msg, "🔑 Saved PW Token mila. Use karein? (`yes` / `no`)")
+                if use_s and use_s.lower().startswith("y"):
+                    token = saved["token"]
+            if not token:
+                token = await pw_login_flow(session, chat_id, user_id, status_msg)
+                if not token:
+                    return
+                USER_SESSIONS[user_id] = {"platform": "pw", "app_name": "Physics Wallah", "token": token}
+
+            await safe_edit(status_msg, "🔎 PW My Batches & Free Batches fetch ho rahe hain...")
+            batches = await pw_fetch_batches(session, token)
+            if not batches:
+                raw_slug = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    "⚠️ Koi batch list nahi aayi. Batch ka **Slug ya ID** direct bhejein (ya `/cancel`):",
+                )
+                if not raw_slug:
+                    return
+                selected = {"id": raw_slug, "slug": raw_slug, "name": raw_slug}
+            else:
+                preview = "\n".join(
+                    f"`{i}.` {'⭐ ' if b.get('purchased') else ''}{b['name']}"
+                    for i, b in enumerate(batches[:35], 1)
+                )
+                pick = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**🟣 Physics Wallah Batches ({len(batches)}):**\n\n{preview}\n\nIndex number bhejein (`1`):",
+                )
+                if not pick or not pick.isdigit() or not (1 <= int(pick) <= len(batches[:35])):
+                    return
+                selected = batches[int(pick) - 1]
+
+            start_ts = time.time()
+            await safe_edit(status_msg, f"🚀 **Extracting PW Batch:** `{selected['name']}`...")
+
+            async def on_p(stage: str, st: Dict[str, int]):
+                el = int(time.time() - start_ts)
+                await safe_edit(
+                    status_msg,
+                    f"🚀 **PW Extracting:** `{selected['name']}`\n"
+                    f"• Stage: **{stage}** ({el}s)\n"
+                    f"• 📁 Topics: `{st['folders']}` | 🎬 Videos: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}`",
+                )
+
+            ext = PWCourseExtractor(session, selected["id"], selected["slug"], selected["name"], token, progress_cb=on_p)
+            folders = await ext.run()
+            el = time.time() - start_ts
+            if sum(len(v) for v in folders.values()) == 0:
+                await safe_edit(status_msg, f"🔒 0 links extracted for `{selected['name']}`. ({ext.last_http_note})")
+                return
+            await send_extraction_exports(chat_id, user_id, status_msg, "Physics Wallah", selected["id"], selected["name"], folders, ext.stats, el)
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
+    except Exception as e:
+        logger.exception("PW flow error:")
+        await safe_edit(status_msg, f"❌ PW Error: `{str(e)[:350]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_cw_flow(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🟠 **Careerwill (CW) Engine v4.0** start ho raha hai...")
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+    connector = aiohttp.TCPConnector(limit=50, ssl=False)
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            token = ""
+            saved = USER_SESSIONS.get(user_id)
+            if saved and saved.get("platform") == "cw" and saved.get("token"):
+                use_s = await ask_user(chat_id, user_id, status_msg, "🔑 Saved Careerwill Token mila. Use karein? (`yes` / `no`)")
+                if use_s and use_s.lower().startswith("y"):
+                    token = saved["token"]
+            if not token:
+                token = await cw_login_flow(session, chat_id, user_id, status_msg)
+                if not token:
+                    return
+                USER_SESSIONS[user_id] = {"platform": "cw", "app_name": "Careerwill", "token": token}
+
+            await safe_edit(status_msg, "🔎 Careerwill My Batches fetch ho rahe hain...")
+            batches = await cw_fetch_batches(session, token)
+            if not batches:
+                raw_bid = await ask_user(chat_id, user_id, status_msg, "⚠️ Koi batch nahi mila. Direct **Batch ID** bhejein (ya `/cancel`):")
+                if not raw_bid:
+                    return
+                selected = {"id": raw_bid.strip(), "name": f"CW_{raw_bid.strip()}"}
+            else:
+                preview = "\n".join(f"`{i}.` `[ID:{b['id']}]` {b['name']}" for i, b in enumerate(batches[:35], 1))
+                pick = await ask_user(
+                    chat_id,
+                    user_id,
+                    status_msg,
+                    f"**🟠 Careerwill Batches ({len(batches)}):**\n\n{preview}\n\nIndex number bhejein (`1`):",
+                )
+                if not pick or not pick.isdigit() or not (1 <= int(pick) <= len(batches[:35])):
+                    return
+                selected = batches[int(pick) - 1]
+
+            start_ts = time.time()
+            await safe_edit(status_msg, f"🚀 **Extracting Careerwill:** `{selected['name']}`...")
+
+            async def on_c(stage: str, st: Dict[str, int]):
+                el = int(time.time() - start_ts)
+                await safe_edit(
+                    status_msg,
+                    f"🚀 **CW Extracting:** `{selected['name']}`\n"
+                    f"• Stage: **{stage}** ({el}s)\n"
+                    f"• 📁 Topics: `{st['folders']}` | 🎬 Videos: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}`",
+                )
+
+            ext = CWCourseExtractor(session, selected["id"], selected["name"], token, progress_cb=on_c)
+            folders = await ext.run()
+            el = time.time() - start_ts
+            if sum(len(v) for v in folders.values()) == 0:
+                await safe_edit(status_msg, f"🔒 0 links extracted for `{selected['name']}`. ({ext.last_http_note})")
+                return
+            await send_extraction_exports(chat_id, user_id, status_msg, "Careerwill", selected["id"], selected["name"], folders, ext.stats, el)
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
+    except Exception as e:
+        logger.exception("CW flow error:")
+        await safe_edit(status_msg, f"❌ CW Error: `{str(e)[:350]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+
 # ============================================================
 # MAIN ENTRYPOINT
 # ============================================================
@@ -3871,7 +4879,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"Universal Auto-Extractor Bot v3.4 online as @{me.username} (ID: {me.id})")
+    logger.info(f"All-in-One Universal Extractor Bot v4.0 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
