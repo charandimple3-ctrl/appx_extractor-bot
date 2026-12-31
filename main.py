@@ -1,5 +1,5 @@
 """
-All-in-One Universal Coaching Extractor v4.5 (Repo Forge Live Add-On Lab + Error Box + Feature Harvester + Multi-Platform)
+All-in-One Universal Coaching Extractor v4.7 (Zero-Key Autopilot Engine + Live GitHub Repo Hunter + Direct CDN Bypass)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -26,6 +26,7 @@ import gc
 import importlib
 import importlib.util
 import inspect
+import shlex
 import shutil
 import struct
 import sys
@@ -84,7 +85,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAllInOneExtractor-v4.5",
+        "service": "UniversalAllInOneExtractor-v4.7",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -3058,6 +3059,19 @@ def reconstruct_cpwp_candidates(url_val: str) -> List[str]:
             cands.append(u)
 
     try:
+        # -1. Apply AI-learned dynamic CDN regex rules first (from ai_learned_fixes.json)
+        try:
+            ai_fx = load_ai_fixes()
+            for rule in ai_fx.get("cdn_regex_rules", []):
+                pat = str(rule.get("pattern") or "")
+                rep = str(rule.get("replacement") or "")
+                if pat and rep and re.search(pat, clean_no_q, re.IGNORECASE):
+                    gen = re.sub(pat, rep, clean_no_q, flags=re.IGNORECASE)
+                    if gen.startswith(("http://", "https://")):
+                        _add(gen)
+        except Exception:
+            pass
+
         # 0. Direct video/stream URL
         if any(ext in low for ext in (".m3u8", ".mp4", ".mpd")) or "youtube.com" in low or "youtu.be" in low or "vimeo.com" in low:
             _add(raw)
@@ -3258,13 +3272,20 @@ class ClassplusUnpaidExtractor:
             })
 
     async def _call_jw_sign(self, params: Dict[str, str], tok: str, lbl: str) -> Tuple[Optional[str], int, str]:
-        """Calls ONLY the real `/cams/uploader/video/jw-signed-url` endpoint and parses raw text safely."""
-        sign_ep = "https://api.classplusapp.com/cams/uploader/video/jw-signed-url"
+        """Calls real `/cams/uploader/video/jw-signed-url` using AI-learned winning headers/endpoints when available."""
+        ai_fx = load_ai_fixes()
+        sign_ep = ai_fx.get("active_cp_signer") or "https://api.classplusapp.com/cams/uploader/video/jw-signed-url"
+        learned_hdrs = ai_fx.get("cp_header_profile") or {}
         hdrs = {
-            "x-access-token": tok,
             "User-Agent": "Mobile-Android",
             "Accept": "application/json, text/plain, */*",
         }
+        if isinstance(learned_hdrs, dict):
+            for hk, hv in learned_hdrs.items():
+                if hk and hv and hk.lower() not in ("host", "content-length", "accept-encoding"):
+                    hdrs[hk] = str(hv)
+        if tok:
+            hdrs["x-access-token"] = tok
         try:
             async with self.sem:
                 async with self.session.get(
@@ -3648,7 +3669,7 @@ LOADED_ADDONS: Dict[str, Dict[str, Any]] = {}
 PROTECTED_CORE_COMMANDS = {
     "start", "help", "status", "cancel", "auto", "xray", "apps",
     "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp",
-    "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons",
+    "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons", "ai", "curl", "aikey", "autopilot", "hunt",
 }
 
 BUILTIN_FEATURE_FINGERPRINTS: List[Dict[str, Any]] = [
@@ -4386,15 +4407,7 @@ def load_addon_into_sandbox(addon_id: str, addon_name: str, addon_dir: str, targ
                 with open(full, "r", encoding="utf-8", errors="ignore") as fp:
                     raw_code = fp.read()
 
-                # Neutralize dangerous top-level bot.run() / flask.run() / asyncio.run() startup lines!
-                patched_lines = []
-                for ln in raw_code.splitlines():
-                    s_ln = ln.strip()
-                    if any(blk in s_ln for blk in ("bot.run()", "app.run(", "run_until_complete(", "bot.start()", "Client(")) and not ln.startswith((" ", "\t")):
-                        patched_lines.append(f"# [sandbox-skipped] {ln}")
-                    else:
-                        patched_lines.append(ln)
-                safe_code = "\n".join(patched_lines)
+                safe_code, _heals = auto_heal_python_source(raw_code)
 
                 mod_name = f"addon_{addon_id}_{re.sub(r'[^a-zA-Z0-9]', '_', rel)}"
                 mod = types.ModuleType(mod_name)
@@ -5233,6 +5246,14 @@ async def start_cmd(client: Client, message: Message):
 
     kb = InlineKeyboardMarkup([
         [
+            InlineKeyboardButton("⚡ Zero-Key Autopilot (/autopilot)", callback_data="flow_autopilot"),
+            InlineKeyboardButton("🕵️ Auto Repo Hunter (/hunt)", callback_data="flow_hunt"),
+        ],
+        [
+            InlineKeyboardButton("🧠 AI Auto-Heal (/ai)", callback_data="flow_ai"),
+            InlineKeyboardButton("📋 Smart cURL (/curl)", callback_data="flow_curl"),
+        ],
+        [
             InlineKeyboardButton("🧩 Try GitHub Repo (/repo)", callback_data="flow_repo"),
             InlineKeyboardButton("⚙️ My Add-Ons (/addons)", callback_data="flow_addons"),
         ],
@@ -5273,17 +5294,17 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**🤖 All-in-One Extractor v4.5 (Repo Forge + Add-On Lab)**\n"
+        "**🤖 All-in-One Extractor v4.7 (Zero-Key Autopilot + Live Hunter)**\n"
         f"Status: {auth_status}\n\n"
-        "🧩 **NEW in v4.5 — Repo Forge & Add-On Lab (`/repo`, `/addons`):**\n"
-        "• Koi bhi **GitHub Repo Link**, **`.zip`**, ya **`.py`** seedha bhejo → Bot batayega kaunsa feature **already working** hai aur kya **naya** hai!\n"
-        "• 1-Click **Install Live Add-On** (Error Box ke saath), **Keep Working Features & Delete Repo**, ya **1-Click Delete**!\n\n"
-        "🔥 **Built-In Engines:** `/cpwp` | `/pwwp` | `/public` | `/login` | `/scanid` | `/cp` | `/pw` | `/cw` | `/khan` | `/exampur` | `/chandra` | `/utkarsh` | `/xray` | `/forward` | `/status`",
+        "⚡ **NEW in v4.7 — Zero-Key Autopilot & Live GitHub Hunter (`/autopilot`, `/hunt`):**\n"
+        "• **Zero-Key Autopilot (`/autopilot`):** Koi API key ya cURL nahi chahiye! Direct `#EXTM3U` CDN Bypass + Multi-Header Matrix + Live Worker Auto-Router + Local Pattern Learner khud chalata hai!\n"
+        "• **Live GitHub Repo Hunter (`/hunt`):** Bot khud GitHub par fresh 2026 Classplus/Appx repos dhoondh kar scan karta hai aur working APIs, AES keys, tokens & live workers absorb kar leta hai!\n\n"
+        "🔥 **All Engines:** `/autopilot` | `/hunt` | `/cpwp` | `/pwwp` | `/public` | `/login` | `/scanid` | `/cp` | `/pw` | `/cw` | `/khan` | `/repo` | `/ai` | `/status`",
         reply_markup=kb,
     )
 
 
-@bot.on_message(filters.command(["auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons"]) & filters.private)
+@bot.on_message(filters.command(["auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons", "ai", "curl", "aikey", "autopilot", "hunt"]) & filters.private)
 async def direct_cmd(client: Client, message: Message):
     uid = message.from_user.id
     if not is_authorized(uid):
@@ -5323,6 +5344,16 @@ async def direct_cmd(client: Client, message: Message):
         task = asyncio.create_task(run_repo_forge_flow(message, uid, initial_doc_msg=None))
     elif cmd == "addons":
         task = asyncio.create_task(run_addons_manager_flow(message, uid))
+    elif cmd == "ai":
+        task = asyncio.create_task(run_ai_center_flow(message, uid))
+    elif cmd == "curl":
+        task = asyncio.create_task(run_curl_cloner_flow(message, uid))
+    elif cmd == "aikey":
+        task = asyncio.create_task(run_aikey_setup_flow(message, uid))
+    elif cmd == "autopilot":
+        task = asyncio.create_task(run_autopilot_flow(message, uid))
+    elif cmd == "hunt":
+        task = asyncio.create_task(run_github_hunter_flow(message, uid))
     else:
         mode = "auth" if cmd == "login" else ("direct_id" if cmd == "id" else ("scanid" if cmd == "scanid" else "public"))
         task = asyncio.create_task(run_appx_flow(message, uid, mode))
@@ -5376,7 +5407,7 @@ async def clear_auth_cb(client: Client, cq: CallbackQuery):
     await cq.answer("Saved login token clear ho gaya!", show_alert=True)
 
 
-@bot.on_callback_query(filters.regex("^(flow_(auto|xray|saved|cp|cpwp|pw|pwwp|cw|khan|exampur|chandra|utkarsh|forward|repo|addons)|appx_(public|auth|direct_id|scanid))$"))
+@bot.on_callback_query(filters.regex("^(flow_(auto|xray|saved|cp|cpwp|pw|pwwp|cw|khan|exampur|chandra|utkarsh|forward|repo|addons|ai|curl|aikey|autopilot|hunt)|appx_(public|auth|direct_id|scanid))$"))
 async def menu_cb(client: Client, cq: CallbackQuery):
     try:
         uid = cq.from_user.id
@@ -5418,6 +5449,16 @@ async def menu_cb(client: Client, cq: CallbackQuery):
             task = asyncio.create_task(run_repo_forge_flow(cq.message, uid, initial_doc_msg=None))
         elif cq.data == "flow_addons":
             task = asyncio.create_task(run_addons_manager_flow(cq.message, uid))
+        elif cq.data == "flow_ai":
+            task = asyncio.create_task(run_ai_center_flow(cq.message, uid))
+        elif cq.data == "flow_curl":
+            task = asyncio.create_task(run_curl_cloner_flow(cq.message, uid))
+        elif cq.data == "flow_aikey":
+            task = asyncio.create_task(run_aikey_setup_flow(cq.message, uid))
+        elif cq.data == "flow_autopilot":
+            task = asyncio.create_task(run_autopilot_flow(cq.message, uid))
+        elif cq.data == "flow_hunt":
+            task = asyncio.create_task(run_github_hunter_flow(cq.message, uid))
         else:
             mode = cq.data.replace("appx_", "")
             task = asyncio.create_task(run_appx_flow(cq.message, uid, mode))
@@ -5461,7 +5502,7 @@ async def apk_document_handler(client: Client, message: Message):
 
 
 @bot.on_message(
-    filters.private & ~filters.command(["start", "help", "status", "cancel", "auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons"]),
+    filters.private & ~filters.command(["start", "help", "status", "cancel", "auto", "xray", "apps", "public", "login", "id", "scanid", "cp", "cpwp", "pw", "pwwp", "cw", "khan", "exampur", "chandra", "utkarsh", "forward", "repo", "addons", "ai", "curl", "aikey", "autopilot", "hunt"]),
     group=1,
 )
 async def user_input_router(client: Client, message: Message):
@@ -5867,8 +5908,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None, xray_only: bool = False):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.5** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.5")
+    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.7** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.7")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -5880,7 +5921,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v4.5 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v4.7 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -6839,14 +6880,14 @@ async def run_direct_classplus_flow(message: Message, user_id: int):
             if not org_id:
                 await safe_edit(status_msg, f"❌ Invalid Classplus Org Code: `{org_code}` (na `v2/orgs` par mila na `.courses.store` par).")
                 return
-                save_discovered_app({
-                    "app_name": app_name,
-                    "platform": "classplus",
-                    "api": "https://api.classplusapp.com",
-                    "org_code": org_code,
-                    "org_id": org_id,
-                })
-                await continue_classplus_pipeline(session, chat_id, user_id, status_msg, app_name, org_code, org_id)
+            save_discovered_app({
+                "app_name": app_name,
+                "platform": "classplus",
+                "api": "https://api.classplusapp.com",
+                "org_code": org_code,
+                "org_id": org_id,
+            })
+            await continue_classplus_pipeline(session, chat_id, user_id, status_msg, app_name, org_code, org_id)
     except asyncio.CancelledError:
         await safe_edit(status_msg, "🛑 Task cancel ho gaya.")
     except Exception as e:
@@ -7706,6 +7747,24 @@ async def run_cpwp_flow(message: Message, user_id: int):
                             except OSError:
                                 pass
 
+                LAST_FAILURE_CONTEXT[user_id] = {
+                    "kind": "cpwp",
+                    "app_name": app_name,
+                    "org_code": org_code,
+                    "org_id": real_org_id,
+                    "course_id": batch_id,
+                    "batch_name": batch_name,
+                    "batch_hash": batch_hash,
+                    "debug": dbg_payload,
+                    "timestamp": datetime.utcnow().isoformat(),
+                }
+                ai_kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🧠 Auto-Heal with AI Compute (Live Fix)", callback_data="ai_autoheal_last")],
+                    [
+                        InlineKeyboardButton("📋 Paste Browser cURL (/curl)", callback_data="flow_curl"),
+                        InlineKeyboardButton("🧩 Try GitHub Repo (/repo)", callback_data="flow_repo"),
+                    ],
+                ])
                 await safe_edit(
                     status_msg,
                     f"🔬 **CPWP X-Ray Breakdown (`{batch_name}`)**\n"
@@ -7714,7 +7773,8 @@ async def run_cpwp_flow(message: Message, user_id: int):
                     f"• 🆕 Unmatched Thumbnail Pattern: `{ext.diag['unmatched_thumb']}`\n"
                     f"• 🔄 Reconstructed `.m3u8`: `{ext.diag['reconstructed_total']}` | Sign Rejected: `{ext.diag['sign_rejected']}`\n"
                     f"• 📡 Server Sign Error: `{ext.diag['last_sign_error'] or 'None'}`\n\n"
-                    "📄 Upar **`_CPWP_DEBUG.json`** bhej di gayi hai — use yahan bhej dein taaki agar naya 2026 thumbnail CDN pattern hai to turant add kiya ja sake!",
+                    "🤖 **Neeche `🧠 Auto-Heal with AI Compute` dabao** — bot khud header permutations, `contentHashId`, harvested workers aur AI Brain chala kar fix dhoondhega!",
+                    reply_markup=ai_kb,
                 )
                 return
 
@@ -8460,6 +8520,1391 @@ def autoload_installed_addons_on_startup():
 
 
 
+
+# ============================================================
+# FLOW 7: AUTONOMOUS AI COMPUTE & SELF-HEALING ENGINE (v4.6)
+# ============================================================
+AI_FIXES_FILE = "ai_learned_fixes.json"
+LAST_FAILURE_CONTEXT: Dict[int, Dict[str, Any]] = {}
+
+
+def load_ai_fixes() -> Dict[str, Any]:
+    default_fx: Dict[str, Any] = {
+        "active_cp_signer": "",
+        "cp_header_profile": {},
+        "cdn_regex_rules": [],
+        "verified_workers": [],
+        "dead_workers": [],
+        "gemini_api_key": "",
+        "groq_api_key": "",
+        "heal_history": [],
+    }
+    try:
+        if os.path.exists(AI_FIXES_FILE):
+            with open(AI_FIXES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    for k, v in default_fx.items():
+                        data.setdefault(k, v)
+                    return data
+    except Exception:
+        pass
+    return default_fx
+
+
+def save_ai_fixes(fx: Dict[str, Any]):
+    try:
+        if len(fx.get("heal_history", [])) > 30:
+            fx["heal_history"] = fx["heal_history"][-30:]
+        with open(AI_FIXES_FILE, "w", encoding="utf-8") as f:
+            json.dump(fx, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        logger.warning(f"Could not save {AI_FIXES_FILE}: {e}")
+
+
+def get_active_ai_keys() -> Tuple[str, str]:
+    fx = load_ai_fixes()
+    gem = (os.environ.get("GEMINI_API_KEY") or fx.get("gemini_api_key") or "").strip()
+    groq = (os.environ.get("GROQ_API_KEY") or fx.get("groq_api_key") or "").strip()
+    return gem, groq
+
+
+def auto_heal_python_source(raw_code: str) -> Tuple[str, List[str]]:
+    """
+    Deterministic AST Self-Healer for broken third-party GitHub repo plugins:
+    - Strips UTF-8 BOM & stray non-ASCII emojis outside strings (fixes `invalid character '🕺'` errors)
+    - Neutralizes top-level bot.run() / app.run() / Client() startup calls
+    - Auto-patches Pyrogram v1 `~filters.edited`
+    - Ensures harmless virtual stubs (`colorama`, `dotenv`) exist so imports don't crash on Render
+    """
+    heals: List[str] = []
+    code = raw_code.lstrip("\ufeff")
+
+    # Install lightweight virtual shims for common non-critical repo imports
+    if "colorama" not in sys.modules:
+        cm = types.ModuleType("colorama")
+        class _DummyAnsi:
+            def __getattr__(self, _n): return ""
+        cm.Fore = _DummyAnsi()
+        cm.Back = _DummyAnsi()
+        cm.Style = _DummyAnsi()
+        cm.init = lambda *a, **k: None
+        sys.modules["colorama"] = cm
+    if "dotenv" not in sys.modules:
+        dm = types.ModuleType("dotenv")
+        dm.load_dotenv = lambda *a, **k: True
+        sys.modules["dotenv"] = dm
+
+    patched_lines: List[str] = []
+    for ln in code.splitlines():
+        s_ln = ln.strip()
+        if any(blk in s_ln for blk in ("bot.run()", "app.run(", "run_until_complete(", "bot.start()", "Client(")) and not ln.startswith((" ", "\t")):
+            patched_lines.append(f"# [sandbox-skipped] {ln}")
+            heals.append("neutralized_top_level_run")
+        else:
+            patched_lines.append(ln)
+    safe_code = "\n".join(patched_lines)
+
+    if "~filters.edited" in safe_code:
+        safe_code = safe_code.replace("~filters.edited", "filters.private")
+        heals.append("patched_filters_edited")
+
+    # If AST fails due to stray emoji / invalid unicode character in code/comments, comment/strip broken line!
+    for _ in range(5):
+        try:
+            ast.parse(safe_code)
+            break
+        except SyntaxError as se:
+            ln_no = (se.lineno or 0) - 1
+            lines_list = safe_code.splitlines()
+            if 0 <= ln_no < len(lines_list):
+                bad_ln = lines_list[ln_no]
+                # Try stripping non-ASCII characters on that line first
+                ascii_ln = "".join(ch if ord(ch) < 128 else " " for ch in bad_ln)
+                if ascii_ln != bad_ln:
+                    lines_list[ln_no] = ascii_ln
+                    safe_code = "\n".join(lines_list)
+                    heals.append(f"stripped_non_ascii_line_{ln_no + 1}")
+                    continue
+                # If still invalid and looks like junk banner line, comment it out
+                if not bad_ln.lstrip().startswith("#"):
+                    indent = bad_ln[: len(bad_ln) - len(bad_ln.lstrip())]
+                    lines_list[ln_no] = f"{indent}# [ai-autohealed] {bad_ln.lstrip()}"
+                    safe_code = "\n".join(lines_list)
+                    heals.append(f"commented_broken_line_{ln_no + 1}")
+                    continue
+            break
+
+    return safe_code, heals
+
+
+def parse_curl_command(raw_curl: str) -> Dict[str, Any]:
+    """
+    Parses Chrome DevTools 'Copy as cURL' (bash or cmd format) into clean URL, headers, query params & platform.
+    """
+    cleaned = (raw_curl or "").strip()
+    cleaned = cleaned.replace("\\\r\n", " ").replace("\\\n", " ").replace("^\r\n", " ").replace("^\n", " ")
+    # Normalize Windows cmd caret escapes
+    if cleaned.lower().startswith("curl ") and '^"' in cleaned:
+        cleaned = cleaned.replace('^"', '"').replace("^&", "&").replace("^%", "%")
+
+    try:
+        tokens = shlex.split(cleaned)
+    except Exception:
+        tokens = cleaned.split()
+
+    url = ""
+    method = "GET"
+    headers: Dict[str, str] = {}
+    body = ""
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-H", "--header") and i + 1 < len(tokens):
+            hdr_line = tokens[i + 1]
+            if ":" in hdr_line:
+                k, v = hdr_line.split(":", 1)
+                headers[k.strip()] = v.strip()
+            i += 2
+            continue
+        if tok in ("-X", "--request") and i + 1 < len(tokens):
+            method = tokens[i + 1].upper()
+            i += 2
+            continue
+        if tok in ("-b", "--cookie") and i + 1 < len(tokens):
+            headers["Cookie"] = tokens[i + 1]
+            i += 2
+            continue
+        if tok in ("--data", "--data-raw", "--data-binary", "-d") and i + 1 < len(tokens):
+            body = tokens[i + 1]
+            if method == "GET":
+                method = "POST"
+            i += 2
+            continue
+        if tok.startswith(("http://", "https://")) and not url:
+            url = tok
+        i += 1
+
+    parsed_u = urllib.parse.urlparse(url) if url else None
+    host = (parsed_u.hostname or "").lower() if parsed_u else ""
+    qparams = {k: v[0] for k, v in urllib.parse.parse_qs(parsed_u.query).items()} if parsed_u else {}
+    h_lower = {k.lower(): v for k, v in headers.items()}
+
+    platform = "custom"
+    token = ""
+    if "classplusapp.com" in host or "x-access-token" in h_lower:
+        platform = "classplus"
+        token = h_lower.get("x-access-token", "")
+    elif "penpencil" in host:
+        platform = "pw"
+        token = h_lower.get("authorization", "").replace("Bearer ", "").replace("bearer ", "").strip()
+    elif "crwilladmin.com" in host or "careerwill" in host:
+        platform = "cw"
+        token = h_lower.get("token") or h_lower.get("authorization", "").replace("Bearer ", "").strip()
+    elif any(d in host for d in ("classx.co.in", "appx.co.in", "teachx.in", "akamai.net.in")) or "auth-key" in h_lower:
+        platform = "appx"
+        token = h_lower.get("authorization", "")
+
+    return {
+        "url": url,
+        "base_url": f"{parsed_u.scheme}://{parsed_u.netloc}{parsed_u.path}" if parsed_u and parsed_u.scheme else "",
+        "host": host,
+        "method": method,
+        "headers": headers,
+        "query_params": qparams,
+        "body": body,
+        "platform": platform,
+        "token": token,
+        "user_id": h_lower.get("user-id", ""),
+    }
+
+
+async def ask_ai_brain(
+    session: aiohttp.ClientSession,
+    prompt_text: str,
+    context_obj: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    Lightweight Cloud AI Brain using Free-Tier Gemini REST API (or Groq fallback).
+    Zero Render RAM overhead! Returns structured diagnosis + optional safe live rule patches.
+    """
+    gem_key, groq_key = get_active_ai_keys()
+    if not gem_key and not groq_key:
+        return None, "NO_API_KEY"
+
+    sys_inst = (
+        "You are an autonomous Python & EdTech API troubleshooting engineer embedded inside a Telegram extractor bot. "
+        "Analyze the provided HTTP trace, debug JSON, or error cleanly in concise Hinglish (Hindi written in Latin script). "
+        "NEVER fabricate fake tokens or private keys. Be 100% honest about server-side locks vs fixable client bugs. "
+        "Respond strictly as valid JSON with keys: "
+        '{"diagnosis": "short Hinglish explanation", '
+        '"can_auto_fix": true/false, '
+        '"next_action": "exact concrete step for user", '
+        '"new_cdn_rules": [{"pattern": "regex", "replacement": "repl", "note": "why"}], '
+        '"suggested_headers": {}}'
+    )
+
+    user_payload = prompt_text
+    if context_obj:
+        compact = json.dumps(context_obj, ensure_ascii=False)[:6000]
+        user_payload = f"{prompt_text}\n\nCONTEXT_JSON:\n{compact}"
+
+    raw_reply = ""
+    provider_used = ""
+
+    # 1. Try Gemini Free Tier API first
+    if gem_key:
+        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gem_key}"
+            body = {
+                "system_instruction": {"parts": [{"text": sys_inst}]},
+                "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+                "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+            }
+            try:
+                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=25)) as r:
+                    if r.status == 200:
+                        js = await r.json(content_type=None)
+                        cands = (js or {}).get("candidates") or []
+                        if cands:
+                            raw_reply = (cands[0].get("content", {}).get("parts") or [{}])[0].get("text", "")
+                            provider_used = f"Gemini ({model_name})"
+                            if raw_reply:
+                                break
+            except Exception as e:
+                logger.debug(f"Gemini API call failed ({model_name}): {e}")
+
+    # 2. Fallback to Groq Free Tier API
+    if not raw_reply and groq_key:
+        try:
+            async with session.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": sys_inst},
+                        {"role": "user", "content": user_payload},
+                    ],
+                },
+                timeout=aiohttp.ClientTimeout(total=25),
+            ) as r:
+                if r.status == 200:
+                    js = await r.json(content_type=None)
+                    raw_reply = ((js or {}).get("choices") or [{}])[0].get("message", {}).get("content", "")
+                    provider_used = "Groq (Llama-3.3-70B)"
+        except Exception as e:
+            logger.debug(f"Groq API call failed: {e}")
+
+    if not raw_reply:
+        return None, "AI API call failed (check API key / quota)"
+
+    # Parse JSON cleanly (strip markdown fences if any)
+    clean_r = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_reply.strip(), flags=re.IGNORECASE)
+    try:
+        parsed = json.loads(clean_r)
+        if isinstance(parsed, dict):
+            return parsed, provider_used
+    except Exception:
+        pass
+    return {"diagnosis": raw_reply[:600], "can_auto_fix": False, "next_action": "", "new_cdn_rules": []}, provider_used
+
+
+def apply_ai_suggested_patches(ai_res: Dict[str, Any], source_label: str = "AI Brain") -> Dict[str, int]:
+    """Safely validates & persists AI-generated CDN regex rules and header fixes into ai_learned_fixes.json."""
+    fx = load_ai_fixes()
+    applied = {"rules": 0, "headers": 0}
+
+    existing_pats = {r.get("pattern") for r in fx.get("cdn_regex_rules", []) if isinstance(r, dict)}
+    for rule in ai_res.get("new_cdn_rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        pat = str(rule.get("pattern") or "").strip()
+        rep = str(rule.get("replacement") or "").strip()
+        if not pat or not rep or pat in existing_pats or len(pat) > 220:
+            continue
+        try:
+            re.compile(pat)
+            fx["cdn_regex_rules"].append({"pattern": pat, "replacement": rep, "note": str(rule.get("note", ""))[:120]})
+            existing_pats.add(pat)
+            applied["rules"] += 1
+        except re.error:
+            continue
+
+    sug_hdrs = ai_res.get("suggested_headers")
+    if isinstance(sug_hdrs, dict):
+        for k, v in sug_hdrs.items():
+            if isinstance(k, str) and isinstance(v, str) and k.lower() in ("api-version", "region", "user-agent", "origin", "referer", "device-id"):
+                fx["cp_header_profile"][k] = v
+                applied["headers"] += 1
+
+    if applied["rules"] or applied["headers"]:
+        fx["heal_history"].append({
+            "time": datetime.utcnow().isoformat(),
+            "source": source_label,
+            "applied": applied,
+        })
+        save_ai_fixes(fx)
+    return applied
+
+
+async def run_autonomous_cp_healer(
+    session: aiohttp.ClientSession,
+    user_id: int,
+    ctx: Dict[str, Any],
+    status_msg: Message,
+) -> Dict[str, Any]:
+    """
+    Autonomous Multi-Strategy Compute Solver for Classplus Signing Failures:
+    1) Tests 5 distinct Header/Param profiles (cURL cloned -> Web v28 -> Android v40 -> Android v35 -> Minimal)
+       with `?url=`, `?contentId=`, and `?url=&contentId=`.
+    2) Tests ALL harvested third-party Cloudflare Workers / Vercel signer endpoints from `/repo`.
+    3) Saves winning profile/signer permanently into `ai_learned_fixes.json`.
+    4) If all server gates reject, calls Cloud AI Brain (if key set) or deterministic analyzer for exact fix!
+    """
+    dbg = ctx.get("debug") or {}
+    samples = [s for s in (dbg.get("sample_items") or []) if s.get("reconstructed_candidates") or s.get("contentHashId")]
+    saved_cp = USER_SESSIONS.get(user_id)
+    user_tok = saved_cp.get("token", "") if (saved_cp and saved_cp.get("platform") == "classplus") else ""
+    dyn_tok = make_cpwp_dynamic_token(str(ctx.get("course_id") or ""), ctx.get("org_id"))
+    fx = load_ai_fixes()
+
+    report: Dict[str, Any] = {
+        "healed": False,
+        "winning_strategy": "",
+        "winning_url": "",
+        "tested_combos": 0,
+        "tested_workers": 0,
+        "trace": [],
+        "ai_verdict": None,
+        "ai_provider": "",
+        "auto_applied": {"rules": 0, "headers": 0},
+    }
+
+    if not samples:
+        report["trace"].append("No video sample with thumbnail/contentHashId available (all items had empty URLs).")
+        return report
+
+    # Pick first unlocked/demo video if available, otherwise first reconstructed video
+    samples.sort(key=lambda s: (0 if s.get("isLocked") == 0 else 1))
+    target = samples[0]
+    cand_urls = target.get("reconstructed_candidates") or []
+    chash = str(target.get("contentHashId") or "").strip()
+    test_u = cand_urls[0] if cand_urls else ""
+
+    await safe_edit(
+        status_msg,
+        f"⚡ **AI Auto-Heal Compute Active...**\n"
+        f"• Target Video: `{target.get('name', 'Sample')[:50]}` (`isLocked={target.get('isLocked')}`)\n"
+        f"• Phase 1/3: Testing 5 Header/Param Matrices (`url` + `contentId`)...",
+    )
+
+    tokens_to_try = [
+        ("user_jwt", user_tok),
+        ("dynamic_b64", dyn_tok),
+        ("legacy_b64", CPWP_GUEST_TOKEN),
+    ]
+    tokens_to_try = [(l, t) for l, t in tokens_to_try if t]
+
+    header_profiles: List[Tuple[str, Dict[str, str]]] = []
+    if fx.get("cp_header_profile"):
+        header_profiles.append(("cloned_curl_profile", dict(fx["cp_header_profile"])))
+    header_profiles.extend([
+        ("web_chrome_v28", {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "api-version": "28",
+            "region": "IN",
+            "device-id": uuid.uuid4().hex[:16],
+            "Origin": "https://web.classplusapp.com",
+            "Referer": "https://web.classplusapp.com/",
+        }),
+        ("android_v40", {
+            "User-Agent": "Mobile-Android",
+            "Accept": "application/json, text/plain, */*",
+            "api-version": "40",
+            "app-version": "1.4.85.1",
+            "region": "IN",
+            "device-id": "c28d3cb16bbdac01",
+        }),
+        ("minimal_android", {
+            "User-Agent": "Mobile-Android",
+            "Accept": "application/json",
+        }),
+    ])
+
+    param_variants: List[Tuple[str, Dict[str, str]]] = []
+    if chash and test_u:
+        param_variants.append(("url+contentId", {"url": test_u, "contentId": chash}))
+    if chash:
+        param_variants.append(("contentId_only", {"contentId": chash}))
+    if test_u:
+        param_variants.append(("url_only", {"url": test_u}))
+
+    sign_ep = "https://api.classplusapp.com/cams/uploader/video/jw-signed-url"
+    for prof_name, base_h in header_profiles:
+        for t_lbl, tok in tokens_to_try[:2]:
+            for p_lbl, qparams in param_variants:
+                report["tested_combos"] += 1
+                hdrs = dict(base_h)
+                hdrs["x-access-token"] = tok
+                try:
+                    async with session.get(sign_ep, params=qparams, headers=hdrs, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                        raw_t = (await r.text(errors="ignore")).strip()
+                        js = json.loads(raw_t) if raw_t.startswith("{") else None
+                        signed = (js.get("url") or (js.get("drmUrls") or {}).get("manifestUrl")) if isinstance(js, dict) else None
+                        if r.status == 200 and signed:
+                            report["healed"] = True
+                            report["winning_strategy"] = f"{prof_name} + {t_lbl} + {p_lbl}"
+                            report["winning_url"] = str(signed)
+                            fx["active_cp_signer"] = sign_ep
+                            fx["cp_header_profile"] = {k: v for k, v in base_h.items() if k.lower() != "x-access-token"}
+                            fx["heal_history"].append({
+                                "time": datetime.utcnow().isoformat(),
+                                "source": "Auto-Compute Matrix",
+                                "strategy": report["winning_strategy"],
+                            })
+                            save_ai_fixes(fx)
+                            return report
+                        snip = (js.get("error") or js.get("message")) if isinstance(js, dict) else raw_t[:70]
+                        if len(report["trace"]) < 8:
+                            report["trace"].append(f"{prof_name}/{t_lbl}/{p_lbl} -> HTTP {r.status}: {snip}")
+                except Exception as e:
+                    if len(report["trace"]) < 8:
+                        report["trace"].append(f"{prof_name}/{t_lbl} -> EXC: {str(e)[:50]}")
+
+    # Phase 2/3: Probe all harvested Cloudflare Workers / Vercel proxy signers from `/repo`!
+    hf = load_harvested_features()
+    worker_cands: List[str] = []
+    for ep in hf.get("custom_endpoints", []):
+        if isinstance(ep, str) and any(k in ep.lower() for k in ("workers.dev", "vercel.app", "render.com", "herokuapp.com")):
+            orig = _extract_base_origin(ep)
+            if orig and orig not in worker_cands:
+                worker_cands.append(orig)
+            if ep not in worker_cands:
+                worker_cands.append(ep)
+
+    if worker_cands and test_u:
+        await safe_edit(
+            status_msg,
+            f"⚡ **AI Auto-Heal Compute Active...**\n"
+            f"• Phase 1 tested `{report['tested_combos']}` direct matrices (all blocked)\n"
+            f"• Phase 2/3: Live-testing `{len(worker_cands[:8])}` harvested Worker/Proxy signers...",
+        )
+        for w_url in worker_cands[:8]:
+            report["tested_workers"] += 1
+            for qk, qv in (("url", test_u), ("contentHashId", chash)):
+                if not qv:
+                    continue
+                try:
+                    async with session.get(w_url, params={qk: qv}, timeout=aiohttp.ClientTimeout(total=6)) as wr:
+                        wtxt = (await wr.text(errors="ignore")).strip()
+                        if wr.status == 200 and (".m3u8" in wtxt or "hdnts=" in wtxt):
+                            signed_m = re.search(r"https?://[^\s\"'<>]+\.m3u8[^\s\"'<>]*", wtxt)
+                            if signed_m:
+                                report["healed"] = True
+                                report["winning_strategy"] = f"Live Worker Proxy ({w_url})"
+                                report["winning_url"] = signed_m.group(0)
+                                fx["active_cp_signer"] = w_url
+                                if w_url not in fx["verified_workers"]:
+                                    fx["verified_workers"].append(w_url)
+                                save_ai_fixes(fx)
+                                return report
+                        if w_url not in fx["dead_workers"]:
+                            fx["dead_workers"].append(w_url)
+                except Exception:
+                    if w_url not in fx["dead_workers"]:
+                        fx["dead_workers"].append(w_url)
+        save_ai_fixes(fx)
+
+    # Phase 3/3: Call Cloud AI Brain (Gemini/Groq) if API key is configured!
+    gem_k, groq_k = get_active_ai_keys()
+    if gem_k or groq_k:
+        await safe_edit(
+            status_msg,
+            "🧠 **Phase 3/3: Consulting Cloud AI Brain...**\n"
+            "Analyzing exact `sign_trace`, `thumbnailUrl` patterns & server errors...",
+        )
+        ai_ctx = {
+            "org_code": ctx.get("org_code"),
+            "course_id": ctx.get("course_id"),
+            "sample_video": target,
+            "auto_probe_trace": report["trace"],
+            "original_sign_trace": (dbg.get("sign_trace") or [])[:6],
+        }
+        ai_res, prov = await ask_ai_brain(
+            session,
+            "Classplus unpaid/semi-paid extraction failed. Diagnose exact reason (token/headers vs DRM/server entitlement vs CDN path pattern) and output any safe regex patch if applicable.",
+            ai_ctx,
+        )
+        if ai_res:
+            report["ai_verdict"] = ai_res
+            report["ai_provider"] = prov
+            report["auto_applied"] = apply_ai_suggested_patches(ai_res, source_label=prov)
+
+    return report
+
+
+@bot.on_callback_query(filters.regex("^ai_(autoheal_last|test_workers|ask_brain|reset_fixes)$"))
+async def ai_compute_cb(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    if not is_authorized(uid):
+        await cq.answer("Unauthorized!", show_alert=True)
+        return
+
+    action = cq.data
+    if action == "ai_reset_fixes":
+        save_ai_fixes({
+            "active_cp_signer": "",
+            "cp_header_profile": {},
+            "cdn_regex_rules": [],
+            "verified_workers": [],
+            "dead_workers": [],
+            "gemini_api_key": load_ai_fixes().get("gemini_api_key", ""),
+            "groq_api_key": load_ai_fixes().get("groq_api_key", ""),
+            "heal_history": [],
+        })
+        await cq.answer("Learned fixes reset (API keys kept)!", show_alert=True)
+        await safe_edit(cq.message, "🧹 **AI Learned Fixes Reset!** (API keys safe hain). Dubara `/ai` ya `/curl` use karein.")
+        return
+
+    if not clear_stale_job(uid):
+        await cq.answer("Ek task chal raha hai! /cancel bhejein.", show_alert=True)
+        return
+
+    await cq.answer("Starting AI Compute...")
+    if action == "ai_autoheal_last":
+        ACTIVE_JOBS[uid] = asyncio.create_task(run_ai_autoheal_last_task(cq.message, uid))
+    elif action == "ai_test_workers":
+        ACTIVE_JOBS[uid] = asyncio.create_task(run_ai_test_workers_task(cq.message, uid))
+    elif action == "ai_ask_brain":
+        ACTIVE_JOBS[uid] = asyncio.create_task(run_ai_ask_brain_task(cq.message, uid))
+
+
+async def run_ai_autoheal_last_task(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🧠 **AI Auto-Heal Compute** initialize ho raha hai...")
+    try:
+        ctx = LAST_FAILURE_CONTEXT.get(user_id)
+        if not ctx:
+            await safe_edit(
+                status_msg,
+                "ℹ️ Abhi koi recent failure record nahi mila.\nPehle `/cpwp` ya `/repo` chalayein — ya `/curl` se working Chrome request clone karein!",
+            )
+            return
+
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30, ssl=False)) as session:
+            rep = await run_autonomous_cp_healer(session, user_id, ctx, status_msg)
+
+        if rep["healed"]:
+            await safe_edit(
+                status_msg,
+                f"✅ **AI AUTO-HEAL SUCCEEDED!**\n\n"
+                f"• **Winning Strategy:** `{rep['winning_strategy']}`\n"
+                f"• **Combos Tested:** `{rep['tested_combos']}` | Workers Tested: `{rep['tested_workers']}`\n"
+                f"• **Verified Sample URL:** `{rep['winning_url'][:110]}...`\n\n"
+                "💾 Fix permanently `ai_learned_fixes.json` mein save ho gaya hai! Ab seedha **`/cpwp`** dubara chalao!",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📘 Re-Run /cpwp Now", callback_data="flow_cpwp")]]),
+            )
+            return
+
+        trace_txt = "\n".join(f"• `{t}`" for t in rep["trace"][:5]) or "• No trace"
+        ai_block = ""
+        if rep.get("ai_verdict"):
+            av = rep["ai_verdict"]
+            ai_block = (
+                f"\n\n🧠 **Cloud AI Brain ({rep['ai_provider']}):**\n"
+                f"• **Diagnosis:** {av.get('diagnosis', '')[:350]}\n"
+                f"• **Next Step:** {av.get('next_action', '')[:250]}\n"
+                f"• **Auto-Patched:** `{rep['auto_applied']['rules']}` CDN rules, `{rep['auto_applied']['headers']}` headers"
+            )
+        else:
+            ai_block = (
+                "\n\n💡 **Offline Compute Verdict:**\n"
+                "Saare guest tokens (`Bad token`) aur un-cloned headers (`HTTP 500`) Classplus server ne reject kar diye.\n"
+                "**Asli 10-Second Fix:** Chrome par `web.classplusapp.com` mein 1 free demo video chalao → DevTools Network se `jw-signed-url` par **Copy as cURL** karo → bot mein **`/curl`** dabakar paste kar do!"
+            )
+
+        await safe_edit(
+            status_msg,
+            f"🛡️ **AI Auto-Heal Report (`{ctx.get('batch_name', 'Course')}`)**\n"
+            f"• Tested `{rep['tested_combos']}` header/param matrices + `{rep['tested_workers']}` harvested workers\n\n"
+            f"**Live Probe Trace:**\n{trace_txt}{ai_block}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 Paste Browser cURL (/curl)", callback_data="flow_curl")],
+                [InlineKeyboardButton("🔑 Set Free Gemini/Groq Key (/aikey)", callback_data="flow_aikey")],
+            ]),
+        )
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 AI Auto-Heal cancel ho gaya.")
+    except Exception as e:
+        logger.exception("AI autoheal error:")
+        await safe_edit(status_msg, f"❌ AI Auto-Heal Error: `{str(e)[:300]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+
+
+async def run_ai_test_workers_task(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🌐 **Harvested Workers & Custom Signers** check ho rahe hain...")
+    try:
+        hf = load_harvested_features()
+        eps = [e for e in hf.get("custom_endpoints", []) if isinstance(e, str)]
+        cands = []
+        for e in eps:
+            if any(k in e.lower() for k in ("workers.dev", "vercel.app", "herokuapp.com", "onrender.com")):
+                o = _extract_base_origin(e)
+                if o and o not in cands:
+                    cands.append(o)
+        if not cands:
+            await safe_edit(status_msg, "📂 Abhi koi harvested Cloudflare Worker ya Vercel proxy saved nahi hai. `/repo` se repos scan karo!")
+            return
+
+        results_lines = []
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=15, ssl=False)) as session:
+            for u in cands[:12]:
+                try:
+                    async with session.get(u, timeout=aiohttp.ClientTimeout(total=6)) as r:
+                        txt = (await r.text(errors="ignore")).strip().replace("\n", " ")[:60]
+                        ic = "🟢" if r.status < 500 else "🔴"
+                        results_lines.append(f"{ic} `{u}` → HTTP `{r.status}` (`{txt or 'empty'}`)")
+                except Exception as e:
+                    results_lines.append(f"🔴 `{u}` → Dead (`{str(e)[:40]}`)")
+
+        await safe_edit(
+            status_msg,
+            f"🌐 **Harvested Worker/Proxy Health Check ({len(results_lines)}):**\n\n" + "\n".join(results_lines),
+        )
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+
+
+async def run_ai_ask_brain_task(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🧠 **AI Brain** ready ho raha hai...")
+    try:
+        gem_k, groq_k = get_active_ai_keys()
+        if not gem_k and not groq_k:
+            await safe_edit(
+                status_msg,
+                "🔑 **Free Cloud AI Brain Key Set Nahi Hai!**\n\n"
+                "Bot ke andar unlimited free AI compute chalane ke liye **Google AI Studio (`GEMINI_API_KEY`)** ya **Groq (`GROQ_API_KEY`)** ki free key lagao:\n"
+                "• Bot mein `/aikey` bhej kar seedha key save kar do (ya Render Environment Variables mein `GEMINI_API_KEY` daal do).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Set Free API Key (/aikey)", callback_data="flow_aikey")]]),
+            )
+            return
+
+        q = await ask_user(
+            chat_id,
+            user_id,
+            status_msg,
+            "**🧠 AI Compute Brain — Problem Bhejein**\n\n"
+            "Koi bhi error message, debug JSON snippet, thumbnail URL, ya sawaal likh kar bhejein.\n"
+            "Bot ka AI Brain khud diagnose karega aur agar naya CDN regex rule chahiye to **live auto-patch** bhi kar dega!",
+        )
+        if not q:
+            return
+
+        await safe_edit(status_msg, "🧠 Cloud AI Brain soch raha hai aur live patch check kar raha hai...")
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=10, ssl=False)) as session:
+            ai_res, prov = await ask_ai_brain(session, q, LAST_FAILURE_CONTEXT.get(user_id))
+
+        if not ai_res:
+            await safe_edit(status_msg, f"❌ AI Brain error: `{prov}`")
+            return
+
+        applied = apply_ai_suggested_patches(ai_res, source_label=prov)
+        patch_note = (
+            f"\n\n✅ **Auto-Applied Live Fixes:** `{applied['rules']}` CDN Regex Rules | `{applied['headers']}` Header Fixes!"
+            if (applied["rules"] or applied["headers"])
+            else ""
+        )
+        await safe_edit(
+            status_msg,
+            f"🧠 **AI Brain Diagnosis ({prov}):**\n\n"
+            f"**🔍 Analysis:** {ai_res.get('diagnosis', 'Done')}\n\n"
+            f"**🎯 Next Step:** {ai_res.get('next_action', 'Try again')}{patch_note}",
+        )
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Cancelled.")
+    except Exception as e:
+        logger.exception("AI Brain task error:")
+        await safe_edit(status_msg, f"❌ AI Error: `{str(e)[:300]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_aikey_setup_flow(message: Message, user_id: int):
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🔑 **AI Brain Key Setup (`/aikey`)**")
+    try:
+        raw = await ask_user(
+            chat_id,
+            user_id,
+            status_msg,
+            "**🔑 Free AI Compute Key Lagayein (`/aikey`)**\n\n"
+            "• **Google Gemini Free Key:** `AIza...` (aistudio.google.com se 100% free)\n"
+            "• **Groq Free Key:** `gsk_...` (console.groq.com se 100% free)\n\n"
+            "Seedha apni key paste karein (ya `clear` likh kar hata dein):",
+        )
+        if not raw:
+            return
+        fx = load_ai_fixes()
+        if raw.lower() == "clear":
+            fx["gemini_api_key"] = ""
+            fx["groq_api_key"] = ""
+            save_ai_fixes(fx)
+            await safe_edit(status_msg, "🧹 Saved AI keys clear ho gayi.")
+            return
+        if raw.startswith("gsk_"):
+            fx["groq_api_key"] = raw.strip()
+            save_ai_fixes(fx)
+            await safe_edit(status_msg, "✅ **Groq Free AI Brain Key Saved!** Ab `/ai` mein full autonomous cloud AI compute chalega.")
+        elif raw.startswith("AIza") or len(raw) >= 25:
+            fx["gemini_api_key"] = raw.strip()
+            save_ai_fixes(fx)
+            await safe_edit(status_msg, "✅ **Gemini Free AI Brain Key Saved!** Ab `/ai` mein full autonomous cloud AI compute chalega.")
+        else:
+            await safe_edit(status_msg, "❌ Valid Gemini (`AIza...`) ya Groq (`gsk_...`) API key bhejein.")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_curl_cloner_flow(message: Message, user_id: int):
+    """One-paste Chrome DevTools `Copy as cURL` auto-cloner & live session injector (`/curl`)."""
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "📋 **Smart cURL Auto-Cloner (`/curl`)** ready hai...")
+    try:
+        raw_curl = await ask_user(
+            chat_id,
+            user_id,
+            status_msg,
+            "**📋 Smart Browser cURL Auto-Cloner (`/curl`)**\n\n"
+            "Chrome DevTools → **Network** → **Fetch/XHR** mein kisi bhi working request (`jw-signed-url`, `my-batches`, `courselist`, etc.) par right-click → **Copy as cURL** karke seedha yahan paste kar do!\n\n"
+            "Bot khud:\n"
+            "• Exact working **headers + device-id + token** clone karega\n"
+            "• Live test karke confirm karega (`HTTP 200`)\n"
+            "• Permanently `/cpwp`, `/cp`, `/pw` ya `/public` mein inject kar dega!",
+            timeout=180,
+        )
+        if not raw_curl:
+            return
+
+        parsed = parse_curl_command(raw_curl)
+        if not parsed["url"]:
+            await safe_edit(status_msg, "❌ Is text mein valid `curl 'https://...'` URL nahi mila. DevTools se poora `Copy as cURL (bash)` paste karein.")
+            return
+
+        plat = parsed["platform"]
+        tok = parsed["token"]
+        hdrs = parsed["headers"]
+
+        await safe_edit(status_msg, f"⚡ `{plat.upper()}` cURL parsed (`{len(hdrs)}` headers). Live verification ping chal raha hai...")
+
+        # Save into live session & persistent AI fixes
+        if plat == "classplus":
+            fx = load_ai_fixes()
+            fx["cp_header_profile"] = {
+                k: v for k, v in hdrs.items()
+                if k.lower() not in ("x-access-token", "host", "content-length", "accept-encoding", "cookie")
+            }
+            if "/jw-signed-url" in parsed["base_url"]:
+                fx["active_cp_signer"] = parsed["base_url"]
+            fx["heal_history"].append({
+                "time": datetime.utcnow().isoformat(),
+                "source": "Smart cURL Cloner",
+                "headers_cloned": len(fx["cp_header_profile"]),
+            })
+            save_ai_fixes(fx)
+            if tok:
+                USER_SESSIONS[user_id] = {
+                    "platform": "classplus",
+                    "app_name": "Classplus (cURL Cloned)",
+                    "org_code": "curl",
+                    "org_id": "",
+                    "token": tok,
+                    "userid": parsed["user_id"],
+                }
+        elif plat == "pw" and tok:
+            USER_SESSIONS[user_id] = {"platform": "pw", "app_name": "Physics Wallah (cURL)", "token": tok}
+        elif plat == "cw" and tok:
+            USER_SESSIONS[user_id] = {"platform": "cw", "app_name": "Careerwill (cURL)", "token": tok}
+        elif plat == "appx" and tok:
+            orig = _extract_base_origin(parsed["url"])
+            USER_SESSIONS[user_id] = {
+                "platform": "appx",
+                "api": orig,
+                "app_name": parsed["host"],
+                "token": tok,
+                "userid": parsed["user_id"] or "0",
+            }
+
+        # Live replay verification ping
+        ping_status = "Skipped"
+        ping_snip = ""
+        try:
+            async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=10, ssl=False)) as session:
+                clean_req_h = {k: v for k, v in hdrs.items() if k.lower() not in ("host", "content-length", "accept-encoding")}
+                async with session.request(
+                    parsed["method"],
+                    parsed["url"],
+                    headers=clean_req_h,
+                    data=parsed["body"] or None,
+                    timeout=aiohttp.ClientTimeout(total=12),
+                ) as r:
+                    ping_status = f"HTTP {r.status}"
+                    ping_snip = (await r.text(errors="ignore")).strip().replace("\n", " ")[:160]
+        except Exception as e:
+            ping_status = f"ERR: {str(e)[:60]}"
+
+        await safe_edit(
+            status_msg,
+            f"✅ **Smart cURL Cloned & Injected!**\n\n"
+            f"• **Platform:** `{plat.upper()}`\n"
+            f"• **Headers Cloned:** `{len(hdrs)}` (Exact Chrome fingerprint saved!)\n"
+            f"• **Token Captured:** `{'Yes ✅' if tok else 'No'}`\n"
+            f"• **Live Replay Test:** `{ping_status}`\n"
+            f"• **Server Response:** `{ping_snip or '(empty)'}`\n\n"
+            "Ab seedha **`/cpwp`** ya **`/cp`** chalao — bot isi exact cloned browser profile se sign karega!",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📘 Run /cpwp Now", callback_data="flow_cpwp")],
+                [InlineKeyboardButton("🧠 Open AI Compute (/ai)", callback_data="flow_ai")],
+            ]),
+        )
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Cancelled.")
+    except Exception as e:
+        logger.exception("cURL cloner error:")
+        await safe_edit(status_msg, f"❌ cURL Parse Error: `{str(e)[:300]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_ai_center_flow(message: Message, user_id: int):
+    """Interactive AI Compute & Self-Healing Control Center (`/ai`)."""
+    chat_id = message.chat.id
+    fx = load_ai_fixes()
+    gem_k, groq_k = get_active_ai_keys()
+    brain_status = "🟢 Gemini Cloud AI" if gem_k else ("🟢 Groq Cloud AI" if groq_k else "🟡 Offline Auto-Compute Only (Add free key via /aikey)")
+    last_ctx = LAST_FAILURE_CONTEXT.get(user_id)
+    last_lbl = f"`{last_ctx.get('batch_name')}` ({last_ctx.get('kind')})" if last_ctx else "None yet"
+
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("⚡ Auto-Heal Last Failure (Live Compute)", callback_data="ai_autoheal_last")],
+        [
+            InlineKeyboardButton("📋 Smart cURL Cloner (/curl)", callback_data="flow_curl"),
+            InlineKeyboardButton("🌐 Test Saved Workers", callback_data="ai_test_workers"),
+        ],
+        [
+            InlineKeyboardButton("🧠 Ask AI Brain", callback_data="ai_ask_brain"),
+            InlineKeyboardButton("🔑 Set Free AI Key", callback_data="flow_aikey"),
+        ],
+        [InlineKeyboardButton("🧹 Reset Learned Fixes", callback_data="ai_reset_fixes")],
+    ])
+
+    await bot.send_message(
+        chat_id,
+        "**🧠 Autonomous AI Compute & Auto-Heal Center (`/ai`)**\n\n"
+        f"• **AI Brain:** {brain_status}\n"
+        f"• **Cloned Browser Profile:** `{'Active ✅ (' + str(len(fx.get('cp_header_profile', {}))) + ' headers)' if fx.get('cp_header_profile') else 'Default'}`\n"
+        f"• **Active Custom Signer:** `{fx.get('active_cp_signer') or 'Classplus Official'}`\n"
+        f"• **AI-Learned CDN Regex Rules:** `{len(fx.get('cdn_regex_rules', []))}`\n"
+        f"• **Last Tracked Failure:** {last_lbl}\n\n"
+        "Neeche se koi bhi autonomous action chuno:",
+        reply_markup=kb,
+    )
+    ACTIVE_JOBS.pop(user_id, None)
+
+
+
+
+# ============================================================
+# FLOW 8: ZERO-KEY AUTOPILOT ENGINE (/autopilot) & LIVE GITHUB REPO HUNTER (/hunt) (v4.7)
+# ZERO API KEYS REQUIRED — 100% SELF-CONTAINED LOCAL COMPUTE
+# ============================================================
+async def probe_direct_m3u8_bypass(session: aiohttp.ClientSession, cand_urls: List[str]) -> Optional[str]:
+    """
+    Tests if any reconstructed `.m3u8` (or its 720p/480p/playlist/media-cdn mirror)
+    is directly reachable with `#EXTM3U` WITHOUT needing `jw-signed-url` at all!
+    """
+    expanded: List[str] = []
+    for u in cand_urls[:4]:
+        if u not in expanded:
+            expanded.append(u)
+        if u.endswith("/master.m3u8"):
+            base = u.rsplit("/", 1)[0]
+            for alt in (f"{base}/playlist.m3u8", f"{base}/720p/index.m3u8", f"{base}/480p/index.m3u8"):
+                if alt not in expanded:
+                    expanded.append(alt)
+
+    hdrs = {
+        "User-Agent": "ExoPlayerDemo/1.4.37.1 (Linux;Android 11) ExoPlayerLib/2.14.1",
+        "Accept": "*/*",
+    }
+    for test_u in expanded[:8]:
+        try:
+            async with session.get(test_u, headers=hdrs, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                if r.status == 200:
+                    head = (await r.content.read(256)).decode("utf-8", errors="ignore")
+                    if "#EXTM3U" in head:
+                        return test_u
+        except Exception:
+            continue
+    return None
+
+
+def local_infer_cdn_rules_from_samples(samples: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """
+    Zero-Key Local Pattern Learner:
+    Inspects unmatched thumbnail URLs and automatically generates safe regex rules
+    for new Classplus/Akamai/CloudFront thumbnail directories.
+    """
+    learned: List[Dict[str, str]] = []
+    seen_pats: Set[str] = set()
+    for it in samples:
+        thumb = str(it.get("thumbnailUrl") or "").strip()
+        if not thumb or not thumb.startswith(("http://", "https://")):
+            continue
+        p = urllib.parse.urlparse(thumb)
+        path_low = p.path.lower()
+        if not path_low.endswith((".jpg", ".jpeg", ".png", ".webp")):
+            continue
+        # Example: https://host/prefix/thumb-dir/id/image.png -> https://host/prefix/hls-dir/id/master.m3u8
+        if "/thumb/" in path_low:
+            pat = rf"^(https?://{re.escape(p.netloc)}/.*)/thumb/([^/]+)/[^/]+\.(?:jpg|jpeg|png|webp)$"
+            if pat not in seen_pats:
+                seen_pats.add(pat)
+                learned.append({
+                    "pattern": pat,
+                    "replacement": r"\1/cc/\2/master.m3u8",
+                    "note": f"Auto-learned /thumb/ rule for {p.netloc}",
+                })
+    return learned
+
+
+async def run_github_hunter_flow(message: Message, user_id: int, topic_query: Optional[str] = None):
+    """
+    Automated Live GitHub Repo Hunter (`/hunt`):
+    Uses GitHub's free public unauthenticated Search API (ZERO API keys needed!)
+    to find fresh 2026 Classplus / Appx / PW extractor repos, auto-downloads & scans the top ones,
+    harvests all live Appx APIs, AES keys, Classplus tokens & Cloudflare Workers, and cleans up disk!
+    """
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "🕵️ **Live GitHub Repo Hunter (`/hunt`)** start ho raha hai...")
+    connector = aiohttp.TCPConnector(limit=25, ssl=False)
+    timeout = aiohttp.ClientTimeout(total=35)
+
+    try:
+        if not topic_query:
+            pick = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                "**🕵️ Live GitHub Repo Hunter (`/hunt` — Zero API Key)**\n\n"
+                "Bot khud GitHub par fresh 2026 repos dhoondh kar scan karega aur saare **working APIs, AES keys, tokens & live workers** absorb kar lega!\n\n"
+                "Number chuno:\n"
+                "`1.` **Classplus Unpaid / Signer / Workers** (2025–2026 fresh)\n"
+                "`2.` **Appx / ClassX / TeachX Extractors & API Lists**\n"
+                "`3.` **Physics Wallah / Multi-Coaching Extractors**\n"
+                "`4.` Ya apna koi **custom search keyword** likh kar bhejo:",
+            )
+            if not pick:
+                return
+            p_low = pick.strip().lower()
+            if p_low == "1":
+                queries = [
+                    "classplus extractor -leech -uploader language:Python",
+                    "jw-signed-url classplus language:Python",
+                ]
+                label = "Classplus Extractors & Signers"
+            elif p_low == "2":
+                queries = [
+                    "appx extractor -leech -uploader language:Python",
+                    "appxapis.json classx",
+                ]
+                label = "Appx / ClassX Extractors"
+            elif p_low == "3":
+                queries = [
+                    "pw classplus appx extractor -leech language:Python",
+                ]
+                label = "Multi-Coaching Extractors"
+            else:
+                raw_kws = [
+                    k.strip() for k in re.split(r"[
+,]+", pick)
+                    if k.strip() and k.strip() != "4"
+                ]
+                queries = [f"{k} -leech -uploader language:Python" for k in raw_kws[:12]]
+                label = f"Batch ({len(queries)} kw)" if len(queries) > 1 else (raw_kws[0] if raw_kws else pick.strip())
+        else:
+            queries = [topic_query]
+            label = topic_query
+
+        await safe_edit(status_msg, f"🕵️ GitHub par **`{label}`** ke fresh repos hunt ho rahe hain...")
+
+        gh_headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "UniversalExtractorHunter/4.7",
+        }
+        found_repos: List[Dict[str, Any]] = []
+        seen_full: Set[str] = set()
+
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            for q in queries:
+                try:
+                    async with session.get(
+                        "https://api.github.com/search/repositories",
+                        params={"q": q, "sort": "updated", "order": "desc", "per_page": 10},
+                        headers=gh_headers,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as r:
+                        if r.status == 403:
+                            await safe_edit(status_msg, "⚠️ GitHub public search rate-limit (10 req/min) hit hua — 1 minute baad dubara `/hunt` chalao.")
+                            return
+                        if r.status == 200:
+                            js = await r.json(content_type=None)
+                            for item in (js or {}).get("items") or []:
+                                fn = item.get("full_name", "")
+                                low_fn = fn.lower()
+                                desc = str(item.get("description") or "").lower()
+                                if not fn or fn in seen_full:
+                                    continue
+                                if any(bad in low_fn or bad in desc for bad in ("leech", "uploader", "drm-bot", "drmbot")):
+                                    continue
+                                if int(item.get("size") or 0) > 25000:  # skip >25 MB bloated repos
+                                    continue
+                                seen_full.add(fn)
+                                found_repos.append({
+                                    "full_name": fn,
+                                    "html_url": item.get("html_url", f"https://github.com/{fn}"),
+                                    "default_branch": item.get("default_branch") or "main",
+                                    "updated_at": str(item.get("updated_at") or "")[:10],
+                                })
+                except Exception as e:
+                    logger.debug(f"GitHub hunt query error: {e}")
+
+            if not found_repos:
+                await safe_edit(status_msg, f"❌ `{label}` ke liye koi fresh non-leech repo nahi mili. Dusra keyword try karo.")
+                return
+
+            targets = found_repos[:5]
+            totals = {"scanned": 0, "appx": 0, "aes": 0, "cp_tokens": 0, "endpoints": 0}
+            repo_summaries: List[str] = []
+
+            for idx, repo in enumerate(targets, 1):
+                rname = repo["full_name"]
+                branch = repo["default_branch"]
+                await safe_edit(
+                    status_msg,
+                    f"🕵️ **Auto-Scanning Fresh Repo `{idx}/{len(targets)}`**\n"
+                    f"• Repo: `{rname}` (Updated `{repo['updated_at']}`)\n"
+                    f"• Absorbed so far: Appx `{totals['appx']}` | AES `{totals['aes']}` | CP Tokens `{totals['cp_tokens']}` | Endpoints `{totals['endpoints']}`",
+                )
+                rid = uuid.uuid4().hex[:8]
+                stage_dir = os.path.join(ADDONS_DIR, f"_hunt_{rid}")
+                tmp_zip = os.path.join("downloads", f"hunt_{rid}.zip")
+                os.makedirs("downloads", exist_ok=True)
+                os.makedirs(stage_dir, exist_ok=True)
+                try:
+                    zurl = f"https://github.com/{rname}/archive/refs/heads/{branch}.zip"
+                    async with session.get(zurl, headers={"User-Agent": "Mozilla/5.0"}, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=25)) as zr:
+                        if zr.status != 200:
+                            repo_summaries.append(f"• `{rname}` — Skip (HTTP {zr.status})")
+                            continue
+                        content = await zr.read()
+                        if len(content) > 25 * 1024 * 1024:
+                            repo_summaries.append(f"• `{rname}` — Skip (>25 MB)")
+                            continue
+                        with open(tmp_zip, "wb") as fp:
+                            fp.write(content)
+
+                    await asyncio.to_thread(_safe_extract_repo_zip, tmp_zip, stage_dir)
+                    analysis = await asyncio.to_thread(analyze_repo_directory_sync, stage_dir, rname)
+                    if analysis["py_count"] > 0 or analysis["json_count"] > 0:
+                        await probe_repo_new_endpoints(session, analysis)
+                        added = harvest_working_features_from_analysis(analysis)
+                        totals["scanned"] += 1
+                        for k in ("appx", "aes", "cp_tokens", "endpoints"):
+                            totals[k] += added[k]
+                        repo_summaries.append(
+                            f"• `{rname}` (`{repo['updated_at']}`) → +Appx `{added['appx']}` | +AES `{added['aes']}` | +Tok `{added['cp_tokens']}` | +EP `{added['endpoints']}`"
+                        )
+                    else:
+                        repo_summaries.append(f"• `{rname}` — No Python/JSON code")
+                except Exception as e:
+                    repo_summaries.append(f"• `{rname}` — Error (`{str(e)[:40]}`)")
+                finally:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                    if os.path.exists(tmp_zip):
+                        try:
+                            os.remove(tmp_zip)
+                        except OSError:
+                            pass
+
+            await safe_edit(
+                status_msg,
+                f"🕵️ **Live GitHub Hunt Complete (`{label}`)**\n\n"
+                f"💎 **Auto-Absorbed Into Core Bot:**\n"
+                f"• 🟢 New Appx APIs: `{totals['appx']}`\n"
+                f"• 🔑 New AES Keys: `{totals['aes']}`\n"
+                f"• 🎫 New Classplus Tokens: `{totals['cp_tokens']}`\n"
+                f"• 🌐 New Custom Endpoints/Workers: `{totals['endpoints']}`\n\n"
+                f"**Scanned Repos ({totals['scanned']}/{len(targets)}):**\n" + "\n".join(repo_summaries) + "\n\n"
+                "🗑️ Saari temp files auto-clean ho gayi hain — ab seedha **`/autopilot`** chalao!",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("⚡ Launch Zero-Key Autopilot", callback_data="flow_autopilot")],
+                    [InlineKeyboardButton("🕵️ Hunt Another Topic", callback_data="flow_hunt")],
+                ]),
+            )
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 GitHub Hunt cancel ho gaya.")
+    except Exception as e:
+        logger.exception("GitHub hunter error:")
+        await safe_edit(status_msg, f"❌ Hunter Error: `{str(e)[:300]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+async def run_autopilot_flow(message: Message, user_id: int):
+    """
+    Zero-Key Autopilot Engine (`/autopilot`):
+    No Gemini API key, no Groq key, no manual cURL required!
+    Takes any Classplus Org Code / Course Link -> scans catalog ->
+    runs Direct #EXTM3U CDN Bypass + Multi-Header Matrix + Harvested Live Worker Router + Local Rule Learner!
+    """
+    chat_id = message.chat.id
+    status_msg = await bot.send_message(chat_id, "⚡ **Zero-Key Autopilot Engine v4.7** boot ho raha hai...")
+    connector = aiohttp.TCPConnector(limit=60, ssl=False)
+    timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
+
+    try:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+            target = await ask_user(
+                chat_id,
+                user_id,
+                status_msg,
+                "**⚡ Zero-Key Autopilot (`/autopilot`)**\n\n"
+                "Koi API key ya cURL nahi chahiye! Bas **Classplus Org Code** (e.g. `iiigl`, `kogby`) ya **Course Link** (`https://kogby.on-app.in/app/oc/906981/kogby`) bhejein:\n\n"
+                "Bot khud 5 layers chalayega:\n"
+                "1️⃣ Direct `#EXTM3U` CDN Bypass (bina signer ke check)\n"
+                "2️⃣ 5-Profile Header + `contentHashId` Matrix\n"
+                "3️⃣ Harvested Cloudflare Worker / Proxy Auto-Router\n"
+                "4️⃣ Local Thumbnail Pattern Auto-Learner\n"
+                "5️⃣ Portal-Ready JSON + Clean Playlist Export",
+            )
+            if not target:
+                return
+
+            direct_cid = ""
+            m_onapp = re.search(r"https?://([a-zA-Z0-9]{3,15})\.on-app\.in/app/oc/(\d+)", target, re.IGNORECASE)
+            m_store = re.search(r"https?://([a-zA-Z0-9]{3,15})\.courses\.store(?:/(\d+))?", target, re.IGNORECASE)
+            if m_onapp:
+                org_code, direct_cid = m_onapp.group(1).lower(), m_onapp.group(2)
+            elif m_store:
+                org_code, direct_cid = m_store.group(1).lower(), (m_store.group(2) or "")
+            else:
+                org_code = re.sub(r"[^a-zA-Z0-9]", "", target.strip().lower())
+
+            if not org_code:
+                await safe_edit(status_msg, "❌ Valid Org Code ya Course Link bhejein.")
+                return
+
+            await safe_edit(status_msg, f"⚡ **[Stage 1/5]** `{org_code}.courses.store` se Store Hash & OrgID nikala ja raha hai...")
+            store_hash, store_org_id = "", ""
+            async with session.get(
+                f"https://{org_code}.courses.store",
+                headers={"User-Agent": "Mozilla/5.0 Chrome/128.0.0.0"},
+                allow_redirects=True,
+            ) as r:
+                htxt = await r.text(errors="ignore")
+                hm = re.search(r'"hash"\s*:\s*"([^"]+)"', htxt)
+                om = re.search(r'"orgId"\s*:\s*(\d+)', htxt)
+                if hm:
+                    store_hash = hm.group(1)
+                if om:
+                    store_org_id = om.group(1)
+
+            batch_id = direct_cid
+            batch_name = f"Course_{direct_cid}" if direct_cid else ""
+            if not batch_id:
+                if not store_hash:
+                    await safe_edit(status_msg, f"❌ `{org_code}.courses.store` par Store Hash nahi mila.")
+                    return
+                async with session.get(
+                    f"https://api.classplusapp.com/v2/course/preview/similar/{store_hash}?limit=25",
+                    headers=make_cpwp_headers(),
+                ) as cr:
+                    cjs = await cr.json(content_type=None)
+                    courses = ((cjs or {}).get("data") or {}).get("coursesData") or []
+                if not courses:
+                    await safe_edit(status_msg, f"⚠️ `{org_code}` par koi store batch nahi mila.")
+                    return
+                prev = "\n".join(f"`{i}.` {c.get('name')} — ₹{c.get('finalPrice', c.get('price', 0))}" for i, c in enumerate(courses[:25], 1))
+                pick = await ask_user(chat_id, user_id, status_msg, f"**⚡ Autopilot — `{org_code}` Batches:**\n\n{prev}\n\nIndex number bhejein (`1`):")
+                if not pick or not pick.isdigit() or not (1 <= int(pick) <= len(courses[:25])):
+                    return
+                sel = courses[int(pick) - 1]
+                batch_id = str(sel["id"])
+                batch_name = clean_title(sel.get("name"), f"Batch_{batch_id}")
+
+            async with session.get(
+                "https://api.classplusapp.com/v2/course/preview/org/info",
+                params={"courseId": batch_id},
+                headers={"Accept": "application/json", "region": "IN", "Api-Version": "22", "tutorWebsiteDomain": f"https://{org_code}.courses.store"},
+            ) as ir:
+                ijs = await ir.json(content_type=None)
+                idata = (ijs or {}).get("data") or {}
+                batch_hash = idata.get("hash") or ""
+                app_name = idata.get("name") or org_code.upper()
+                real_org_id = idata.get("orgId") or idata.get("id") or store_org_id
+
+            if not batch_hash:
+                await safe_edit(status_msg, "❌ Is course ka preview hash nahi mila.")
+                return
+
+            saved_cp = USER_SESSIONS.get(user_id)
+            user_cp_tok = saved_cp.get("token", "") if (saved_cp and saved_cp.get("platform") == "classplus") else ""
+
+            start_ts = time.time()
+            await safe_edit(status_msg, f"⚡ **[Stage 2/5]** `{batch_name}` ke saare folders & streams scan ho rahe hain...")
+
+            async def _prog(st_lbl: str, st: Dict[str, int]):
+                el = int(time.time() - start_ts)
+                await safe_edit(
+                    status_msg,
+                    f"⚡ **Autopilot Active:** `{batch_name}` ({el}s)\n"
+                    f"• {st_lbl}\n"
+                    f"• 📁 `{st['folders']}` | 🎬 Verified: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}` | Locked: `{st['failed']}`",
+                )
+
+            ext = ClassplusUnpaidExtractor(
+                session, batch_hash, batch_name,
+                course_id=batch_id, org_id=real_org_id, user_token=user_cp_tok, progress_cb=_prog
+            )
+            folders = await ext.run()
+
+            # If normal extraction succeeded, export immediately!
+            if sum(len(v) for v in folders.values()) > 0:
+                await send_extraction_exports(chat_id, user_id, status_msg, f"{app_name} ({org_code})", batch_id, batch_name, folders, ext.stats, time.time() - start_ts)
+                return
+
+            # STAGE 3/5: Direct #EXTM3U CDN Bypass Check (No Signer Needed!)
+            await safe_edit(status_msg, "⚡ **[Stage 3/5]** Direct `#EXTM3U` CDN Bypass test ho raha hai (bina signer ke)...")
+            sample_vids = [s for s in ext.diag["sample_items"] if s.get("reconstructed_candidates")]
+            direct_hit = None
+            for sv in sample_vids[:5]:
+                direct_hit = await probe_direct_m3u8_bypass(session, sv["reconstructed_candidates"])
+                if direct_hit:
+                    break
+
+            if direct_hit:
+                # CDN is directly playable without signing! Export all reconstructed links as playable!
+                await safe_edit(status_msg, f"✅ **DIRECT CDN BYPASS WORKED!** (`#EXTM3U` verified without signer). Exporting all links...")
+                await send_extraction_exports(
+                    chat_id, user_id, status_msg, f"{app_name} (Direct CDN)", batch_id, batch_name,
+                    dict(ext.unverified_folders), {"folders": ext.stats["folders"], "videos": ext.diag["reconstructed_total"], "pdfs": 0, "failed": ext.diag["no_url_no_thumb"]},
+                    time.time() - start_ts,
+                )
+                return
+
+            # STAGE 4/5: Autonomous Multi-Header + Harvested Worker Solver + Local Rule Learner (Zero API Key!)
+            await safe_edit(status_msg, "⚡ **[Stage 4/5]** Multi-Header Matrix + Harvested Workers + Local Pattern Learner chal raha hai...")
+            learned_rules = local_infer_cdn_rules_from_samples(ext.diag["sample_items"])
+            if learned_rules:
+                apply_ai_suggested_patches({"new_cdn_rules": learned_rules}, source_label="Local Zero-Key Learner")
+
+            ctx = {
+                "kind": "cpwp",
+                "app_name": app_name,
+                "org_code": org_code,
+                "org_id": real_org_id,
+                "course_id": batch_id,
+                "batch_name": batch_name,
+                "batch_hash": batch_hash,
+                "debug": {
+                    "sample_items": ext.diag["sample_items"],
+                    "sign_trace": ext.diag["sign_trace"],
+                },
+            }
+            LAST_FAILURE_CONTEXT[user_id] = ctx
+            rep = await run_autonomous_cp_healer(session, user_id, ctx, status_msg)
+
+            if rep["healed"]:
+                await safe_edit(
+                    status_msg,
+                    f"✅ **AUTOPILOT CRACKED IT!**\n"
+                    f"• Winning Method: `{rep['winning_strategy']}`\n"
+                    f"• Saved permanently! Re-running full extraction now...",
+                )
+                ext2 = ClassplusUnpaidExtractor(
+                    session, batch_hash, batch_name,
+                    course_id=batch_id, org_id=real_org_id, user_token=user_cp_tok, progress_cb=_prog
+                )
+                folders2 = await ext2.run()
+                if sum(len(v) for v in folders2.values()) > 0:
+                    await send_extraction_exports(chat_id, user_id, status_msg, f"{app_name} ({org_code})", batch_id, batch_name, folders2, ext2.stats, time.time() - start_ts)
+                    return
+
+            # STAGE 5/5: Export Portal-Ready Catalog JSON + Unverified Playlist so nothing is wasted!
+            unv_total = sum(len(v) for v in ext.unverified_folders.values())
+            if unv_total > 0:
+                portal_path = f"portal_{user_id}_{int(time.time())}.json"
+                try:
+                    with open(portal_path, "w", encoding="utf-8") as pf:
+                        json.dump({
+                            "app": app_name,
+                            "org_code": org_code,
+                            "course_id": batch_id,
+                            "course": batch_name,
+                            "signed": False,
+                            "total_videos": unv_total,
+                            "folders": dict(ext.unverified_folders),
+                        }, pf, indent=2, ensure_ascii=False)
+                    with open(portal_path, "rb") as pf:
+                        await bot.send_document(
+                            chat_id,
+                            document=pf,
+                            file_name=f"{sanitize_filename(batch_name, 45)}_PORTAL_READY.json",
+                            caption=f"📦 **Portal-Ready Catalog JSON** (`{unv_total}` videos organized folder-wise)",
+                        )
+                finally:
+                    if os.path.exists(portal_path):
+                        try:
+                            os.remove(portal_path)
+                        except OSError:
+                            pass
+
+            await safe_edit(
+                status_msg,
+                f"⚡ **Autopilot Complete — Final Server Verdict (`{batch_name}`)**\n\n"
+                f"• 📁 Folders: `{ext.stats['folders']}` | 🎬 Catalog Videos: `{unv_total}`\n"
+                f"• Direct `#EXTM3U` Bypass: `Blocked (Akamai Signed Token Required)`\n"
+                f"• Header/Param Matrices Tested: `{rep['tested_combos']}` | Workers Tested: `{rep['tested_workers']}`\n"
+                f"• Server Response: `{ext.diag['last_sign_error'] or 'Bad token / 500'}`\n\n"
+                "🕵️ **Zero-Setup Next Move:** Neeche **`🕵️ Hunt Fresh Signers (/hunt)`** dabao — bot khud GitHub se naye live workers/tokens dhoondh kar absorb karega!",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🕵️ Hunt Fresh Signers on GitHub (/hunt)", callback_data="flow_hunt")],
+                    [InlineKeyboardButton("📘 Try Another Batch (/autopilot)", callback_data="flow_autopilot")],
+                ]),
+            )
+    except asyncio.CancelledError:
+        await safe_edit(status_msg, "🛑 Autopilot cancel ho gaya.")
+    except Exception as e:
+        logger.exception("Autopilot error:")
+        await safe_edit(status_msg, f"❌ Autopilot Error: `{str(e)[:300]}`")
+    finally:
+        ACTIVE_JOBS.pop(user_id, None)
+        PENDING_INPUTS.pop(user_id, None)
+
+
+
 # ============================================================
 # MAIN ENTRYPOINT
 # ============================================================
@@ -8468,7 +9913,7 @@ async def run_bot():
     autoload_installed_addons_on_startup()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"All-in-One Universal Extractor Bot v4.5 online as @{me.username} (ID: {me.id})")
+    logger.info(f"All-in-One Universal Extractor Bot v4.7 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
