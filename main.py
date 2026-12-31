@@ -1,5 +1,5 @@
 """
-All-in-One Universal Coaching Extractor v4.3 (CPWP Pro Dynamic-Token + 14-Pattern Reconstructor + Zero-Blindness Debug + on-app.in Direct)
+All-in-One Universal Coaching Extractor v4.4 (Akamai/Azure 2026 CDN + Clean jw-signed-url Fix + contentHashId + Full Sign Trace)
 What's New in v3.0:
 1. DROP ANY APK / XAPK / APKS DIRECTLY IN CHAT:
    - Streaming low-RAM scanner (safe on Render 512 MB RAM) supports .apk, split .xapk & .apks.
@@ -76,7 +76,7 @@ web_app = Flask(__name__)
 def health_check():
     return {
         "status": "ok",
-        "service": "UniversalAllInOneExtractor-v4.3",
+        "service": "UniversalAllInOneExtractor-v4.4",
         "time": datetime.utcnow().isoformat(),
     }, 200
 
@@ -2974,7 +2974,7 @@ def utkarsh_decrypt(enc: str) -> str:
 
 
 # ============================================================
-# CLASSPLUS WITHOUT PURCHASE (/cpwp) v4.3 PRO — DYNAMIC TOKEN + 14-PATTERN + ZERO-BLINDNESS DEBUG
+# CLASSPLUS WITHOUT PURCHASE (/cpwp) v4.4 — AKAMAI/AZURE 2026 CDN + CLEAN SIGNING FIX
 # ============================================================
 CPWP_GUEST_TOKEN = "eyJjb3Vyc2VJZCI6IjQ1NjY4NyIsInR1dG9ySWQiOm51bGwsIm9yZ0lkIjo0ODA2MTksImNhdGVnb3J5SWQiOm51bGx9"
 
@@ -3001,10 +3001,6 @@ def make_cpwp_headers(access_token: str = "") -> Dict[str, str]:
 
 
 def make_cpwp_dynamic_token(course_id: str, org_id: Any) -> str:
-    """
-    Synthesizes a course-specific Base64 preview token matching Classplus's exact guest payload:
-    {"courseId":"<course_id>","tutorId":null,"orgId":<org_id>,"categoryId":null}
-    """
     if not course_id:
         return ""
     oid_val: Any = int(org_id) if str(org_id or "").isdigit() else org_id
@@ -3022,9 +3018,12 @@ def make_cpwp_dynamic_token(course_id: str, org_id: Any) -> str:
 
 def reconstruct_cpwp_candidates(url_val: str) -> List[str]:
     """
-    v4.3 Query-String-Safe 14-Pattern Stream Reconstructor:
-    Returns an ordered list of candidate playable stream URLs (YouTube / .m3u8 / .mpd)
-    derived from locked Classplus `thumbnailUrl` or `url`.
+    v4.4 Akamai/Azure 2026 + Legacy 18-Pattern Stream Reconstructor:
+    Properly handles:
+    - akamai-cdn.classplusapp.com/azure/sa2/media/<org>/cc/<hash>/...
+    - akamai-cdn.classplusapp.com/azure/sa2/media/<org>/thumbnail/<org>_<id>/...
+    - akamai-cdn.classplusapp.com/azure/sa2/media/vod-thumbnail/<uuid>.jpg
+    - All legacy media-cdn / tencdn / testbook / drm / tb-video / YouTube patterns.
     """
     if not url_val or not isinstance(url_val, str):
         return []
@@ -3032,7 +3031,6 @@ def reconstruct_cpwp_candidates(url_val: str) -> List[str]:
     if not raw:
         return []
 
-    # Strip query string/fragment before checking image extensions!
     parsed = urllib.parse.urlparse(raw)
     clean_no_q = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.scheme else raw.split("?", 1)[0]
     low = clean_no_q.lower()
@@ -3044,68 +3042,88 @@ def reconstruct_cpwp_candidates(url_val: str) -> List[str]:
             cands.append(u)
 
     try:
-        # 0. Already a direct playable video/stream URL
+        # 0. Direct video/stream URL
         if any(ext in low for ext in (".m3u8", ".mp4", ".mpd")) or "youtube.com" in low or "youtu.be" in low or "vimeo.com" in low:
             _add(raw)
             return cands
 
-        # 1. YouTube video thumbnail -> direct YouTube link!
+        # 1. YouTube video thumbnail -> direct YouTube link
         yt_m = re.search(r"(?:i\.ytimg\.com|img\.youtube\.com)/vi/([A-Za-z0-9_-]{11})/", clean_no_q)
         if yt_m:
             _add(f"https://youtu.be/{yt_m.group(1)}")
             return cands
 
-        # 2. Tencent on media-cdn.classplusapp.com
+        # 2. NEW 2026 Akamai/Azure Classplus CDN (`akamai-cdn.classplusapp.com/azure/...`)
+        if "akamai-cdn.classplusapp.com" in low and is_img:
+            base_dir = clean_no_q.rsplit("/", 1)[0]
+            # 2A. Flat vod-thumbnail/<uuid>.jpg -> /vod/<uuid>/master.m3u8 (NOT /vod-thumbnail/master.m3u8!)
+            m_vod = re.search(r"(https?://akamai-cdn\.classplusapp\.com/[^?]+)/vod-thumbnail/([^/]+)\.(?:jpg|jpeg|png|webp)$", clean_no_q, re.IGNORECASE)
+            if m_vod:
+                root, vid_uuid = m_vod.group(1), m_vod.group(2)
+                _add(f"{root}/vod/{vid_uuid}/master.m3u8")
+                _add(f"{root}/vod/{vid_uuid}/playlist.m3u8")
+                _add(f"https://media-cdn.classplusapp.com/drm/{vid_uuid}/playlist.m3u8")
+                return cands
+
+            # 2B. /<orgId>/thumbnail/<orgId>_<hash>/thumb.jpg -> swap /thumbnail/ to /cc/ & /drm/
+            if "/thumbnail/" in low:
+                cc_dir = re.sub(r"/thumbnail/", "/cc/", base_dir, count=1, flags=re.IGNORECASE)
+                drm_dir = re.sub(r"/thumbnail/", "/drm/", base_dir, count=1, flags=re.IGNORECASE)
+                _add(f"{cc_dir}/master.m3u8")
+                _add(f"{drm_dir}/playlist.m3u8")
+                _add(f"{base_dir}/master.m3u8")
+                _add(f"{cc_dir.replace('akamai-cdn.classplusapp.com', 'media-cdn.classplusapp.com')}/master.m3u8")
+                return cands
+
+            # 2C. /<orgId>/cc/<hash>/thumbnail.png -> master.m3u8 + media-cdn mirror
+            _add(f"{base_dir}/master.m3u8")
+            _add(f"{base_dir}/playlist.m3u8")
+            _add(f"{base_dir.replace('akamai-cdn.classplusapp.com', 'media-cdn.classplusapp.com')}/master.m3u8")
+            return cands
+
+        # 3. Tencent on media-cdn.classplusapp.com
         if "media-cdn.classplusapp.com/tencent/" in low:
             _add(clean_no_q.rsplit("/", 1)[0] + "/master.m3u8")
 
-        # 3. Specific long-hash jpeg pattern (4b06bf...)
+        # 4. Specific long-hash jpeg pattern (4b06bf...)
         if "4b06bf8d61c41f8310af9b2624459378203740932b456b07fcf817b737fbae27" in low and is_img:
             vid_part = clean_no_q.split("/")[-1].split(".")[0]
             _add(f"https://media-cdn.classplusapp.com/alisg-cdn-a.classplusapp.com/b08bad9ff8d969639b2e43d5769342cc62b510c4345d2f7f153bec53be84fe35/{vid_part}/master.m3u8")
 
-        # 4. Testbook streams png/jpg
+        # 5. Testbook streams
         if "cpvideocdn.testbook.com" in low and is_img:
             m = re.search(r"/streams/([a-f0-9]{24})/", clean_no_q)
             vid_id = m.group(1) if m else clean_no_q.split("/")[-2]
             _add(f"https://cpvod.testbook.com/{vid_id}/playlist.m3u8")
             _add(f"https://cpvod.testbook.com/{vid_id}/master.m3u8")
 
-        # 5. Classplus DRM path (any image ext)
+        # 6. Classplus DRM path
         if "media-cdn.classplusapp.com/drm/" in low and is_img:
             parts = clean_no_q.split("/")
             if len(parts) >= 3:
                 _add(f"https://media-cdn.classplusapp.com/drm/{parts[-3]}/playlist.m3u8")
                 _add(f"https://media-cdn.classplusapp.com/drm/{parts[-3]}/master.m3u8")
             _add(clean_no_q.rsplit("/", 1)[0] + "/playlist.m3u8")
-            _add(clean_no_q.rsplit("/", 1)[0] + "/master.m3u8")
 
-        # 6. Classplus cc/lc/uc/dy/vod/videos/migrated/aws thumbnail.(png|jpg|jpeg|webp)
+        # 7. Classplus media-cdn generic
         if "media-cdn.classplusapp.com" in low and is_img:
-            fname = clean_no_q.rsplit("/", 1)[-1].lower()
             base_dir = clean_no_q.rsplit("/", 1)[0]
-            if fname.startswith("thumbnail."):
-                _add(f"{base_dir}/master.m3u8")
-                _add(f"{base_dir}/playlist.m3u8")
+            _add(f"{base_dir}/master.m3u8")
+            _add(f"{base_dir}/playlist.m3u8")
             parts = clean_no_q.split("/")
             if len(parts) >= 3 and low.endswith((".jpg", ".jpeg")):
                 _add(f"https://media-cdn.classplusapp.com/alisg-cdn-a.classplusapp.com/{parts[-3]}/master.m3u8")
-            # Generic fallback: same folder master/playlist
-            _add(f"{base_dir}/master.m3u8")
-            _add(f"{base_dir}/playlist.m3u8")
 
-        # 7. tencdn.classplusapp.com
+        # 8. tencdn / tb-video
         if "tencdn.classplusapp.com" in low and is_img:
             parts = clean_no_q.split("/")
             if len(parts) >= 2:
                 _add(f"https://media-cdn.classplusapp.com/tencent/{parts[-2]}/master.m3u8")
-
-        # 8. tb-video.classplusapp.com
         if "tb-video.classplusapp.com" in low and is_img:
             vid_id = clean_no_q.split("/")[-1].split(".")[0]
             _add(f"https://tb-video.classplusapp.com/{vid_id}/master.m3u8")
 
-        # 9. Generic videos.classplusapp.com / media-cdn-alisg / cloudfront Classplus thumbnails
+        # 9. Generic Classplus CDN fallback
         if any(dom in low for dom in ("classplusapp.com", "classplus.co", "d1z78r8i505acl.cloudfront.net")) and is_img:
             base_dir = clean_no_q.rsplit("/", 1)[0]
             _add(f"{base_dir}/master.m3u8")
@@ -3117,19 +3135,17 @@ def reconstruct_cpwp_candidates(url_val: str) -> List[str]:
 
 
 def reconstruct_cpwp_m3u8(url_val: str) -> str:
-    """Backward-compatible single-URL wrapper returning the top reconstructed stream URL."""
     cands = reconstruct_cpwp_candidates(url_val)
     return cands[0] if cands else (url_val or "")
 
 
 class ClassplusUnpaidExtractor:
     """
-    Classplus Without Purchase Extractor v4.3 Pro:
-    - Crawls preview content recursively using Batch Hash (`Batch_Token`).
-    - Reconstructs locked video `.m3u8` / YouTube URLs using 14 query-string-safe CDN rules.
-    - Signs with Multi-Token Waterfall: User Token -> Dynamic Course+Org Token -> Batch Hash -> Legacy Guest Token.
-    - Smart Circuit Breaker: stops hammering `jw-signed-url` if server rejects auth across all tokens.
-    - Zero-Blindness Diagnostics: captures raw samples, exact failure breakdown & unverified candidates!
+    Classplus Without Purchase Extractor v4.4:
+    - Fixed `/cams/uploader/video/jw-signed-url` (removed broken `/v2/cams/...` 404 overwrite!)
+    - Uses exact minimal `{"x-access-token": tok}` header first (matching main_2.py) + contentId/contentHashId probe!
+    - Parses raw text BEFORE json.loads so exact HTTP status & server message are ALWAYS visible.
+    - Handles 2026 `akamai-cdn.classplusapp.com/azure/...` paths cleanly.
     """
 
     def __init__(
@@ -3153,14 +3169,13 @@ class ClassplusUnpaidExtractor:
         self.sign_tokens: List[Tuple[str, str]] = []
         for lbl, tok in (
             ("user_jwt", (user_token or "").strip()),
-            ("dynamic_course_b64", dyn_tok),
             ("legacy_guest_b64", CPWP_GUEST_TOKEN),
-            ("batch_hash", (batch_hash or "").strip()),
+            ("dynamic_course_b64", dyn_tok),
         ):
             if tok and not any(t == tok for _, t in self.sign_tokens):
                 self.sign_tokens.append((lbl, tok))
 
-        self.sem = asyncio.Semaphore(min(15, config.MAX_CONCURRENCY))
+        self.sem = asyncio.Semaphore(min(12, config.MAX_CONCURRENCY))
         self.progress_cb = progress_cb
         self.folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
         self.unverified_folders: Dict[str, List[Dict[str, str]]] = defaultdict(list)
@@ -3173,6 +3188,7 @@ class ClassplusUnpaidExtractor:
             "reconstructed_total": 0,
             "last_sign_error": "",
             "working_token_label": "",
+            "sign_trace": [],
             "sample_items": [],
             "content_type_counts": defaultdict(int),
         }
@@ -3208,63 +3224,85 @@ class ClassplusUnpaidExtractor:
                 "name": str(item.get("name") or item.get("title") or "")[:80],
                 "url": str(item.get("url") or "")[:200],
                 "thumbnailUrl": str(item.get("thumbnailUrl") or "")[:220],
+                "contentHashId": item.get("contentHashId"),
+                "drmProtected": item.get("drmProtected"),
+                "host": item.get("host"),
                 "isLocked": item.get("isLocked"),
-                "keys": sorted(list(item.keys()))[:25],
+                "attachments": item.get("attachments"),
                 "reconstructed_candidates": cands[:3],
                 "reason": reason,
             })
 
-    async def verify_reconstructed_m3u8(self, candidates: List[str]) -> Tuple[Optional[str], str]:
-        """Tests candidate .m3u8 URLs across our multi-token waterfall with full Android headers."""
+    async def _call_jw_sign(self, params: Dict[str, str], tok: str, lbl: str) -> Tuple[Optional[str], int, str]:
+        """Calls ONLY the real `/cams/uploader/video/jw-signed-url` endpoint and parses raw text safely."""
+        sign_ep = "https://api.classplusapp.com/cams/uploader/video/jw-signed-url"
+        hdrs = {
+            "x-access-token": tok,
+            "User-Agent": "Mobile-Android",
+            "Accept": "application/json, text/plain, */*",
+        }
+        try:
+            async with self.sem:
+                async with self.session.get(
+                    sign_ep,
+                    params=params,
+                    headers=hdrs,
+                    timeout=aiohttp.ClientTimeout(total=12),
+                ) as resp:
+                    st = resp.status
+                    raw_txt = (await resp.text(errors="ignore")).strip()
+                    js = None
+                    if raw_txt.startswith("{"):
+                        try:
+                            js = json.loads(raw_txt)
+                        except Exception:
+                            js = None
+                    if st == 200 and isinstance(js, dict):
+                        signed = js.get("url") or (js.get("drmUrls") or {}).get("manifestUrl") or (js.get("data") or {}).get("url")
+                        if signed:
+                            return str(signed), 200, "OK"
+                    snippet = raw_txt[:140] if raw_txt else "(empty body)"
+                    if isinstance(js, dict) and js.get("message"):
+                        snippet = str(js.get("message"))[:120]
+                    return None, st, f"{lbl} -> HTTP {st}: {snippet}"
+        except Exception as e:
+            return None, 0, f"{lbl} -> EXC: {str(e)[:80]}"
+
+    async def verify_reconstructed_m3u8(self, candidates: List[str], content_hash_id: str = "") -> Tuple[Optional[str], str]:
+        """Tests candidate URLs + contentHashId against real jw-signed-url with clean diagnostics."""
         if self._auth_dead:
             return None, self.diag["last_sign_error"] or "sign_auth_circuit_open"
 
-        last_err = "No valid signed URL"
+        last_err = "No signed URL"
         all_auth_401 = True
-
-        # Reorder tokens if we already discovered a working token label
         tok_order = list(self.sign_tokens)
         if self.diag["working_token_label"]:
             tok_order.sort(key=lambda x: 0 if x[0] == self.diag["working_token_label"] else 1)
 
-        for cand_url in candidates[:3]:
+        # Build query param list: each candidate URL, plus contentHashId if present
+        param_tries: List[Tuple[Dict[str, str], str]] = [({"url": u}, u) for u in candidates[:3]]
+        if content_hash_id:
+            param_tries.append(({"contentId": str(content_hash_id)}, f"contentId:{content_hash_id}"))
+
+        for qparams, ref_url in param_tries:
             for lbl, tok in tok_order:
-                hdrs = make_cpwp_headers(tok)
-                for sign_ep in (
-                    "https://api.classplusapp.com/cams/uploader/video/jw-signed-url",
-                    "https://api.classplusapp.com/v2/cams/uploader/video/jw-signed-url",
-                ):
-                    try:
-                        async with self.sem:
-                            async with self.session.get(
-                                sign_ep,
-                                params={"url": cand_url},
-                                headers=hdrs,
-                                timeout=aiohttp.ClientTimeout(total=10),
-                            ) as resp:
-                                st = resp.status
-                                js = await resp.json(content_type=None)
-                                if st == 200 and isinstance(js, dict):
-                                    signed = js.get("url") or (js.get("drmUrls") or {}).get("manifestUrl") or (js.get("data") or {}).get("url")
-                                    if signed:
-                                        self.diag["working_token_label"] = lbl
-                                        self._consec_auth_fails = 0
-                                        # Return playable signed URL (or base URL for DRM/Testbook)
-                                        if any(k in cand_url for k in ("testbook.com", "classplusapp.com/drm", "media-cdn.classplusapp.com/drm")):
-                                            return cand_url, f"ok:{lbl}"
-                                        return signed, f"ok:{lbl}"
-                                msg = (js.get("message") if isinstance(js, dict) else "") or f"HTTP {st}"
-                                last_err = f"{lbl} -> HTTP {st}: {str(msg)[:80]}"
-                                if st not in (401, 403):
-                                    all_auth_401 = False
-                    except Exception as e:
-                        last_err = f"{lbl} -> {str(e)[:60]}"
-                        all_auth_401 = False
+                signed, st, note = await self._call_jw_sign(qparams, tok, lbl)
+                if len(self.diag["sign_trace"]) < 12:
+                    self.diag["sign_trace"].append({"ref": ref_url[:120], "status": st, "note": note})
+                if signed:
+                    self.diag["working_token_label"] = lbl
+                    self._consec_auth_fails = 0
+                    if any(k in ref_url for k in ("testbook.com", "classplusapp.com/drm", "media-cdn.classplusapp.com/drm")):
+                        return ref_url, f"ok:{lbl}"
+                    return signed, f"ok:{lbl}"
+                last_err = note
+                if st not in (401, 403):
+                    all_auth_401 = False
 
         self.diag["last_sign_error"] = last_err
         if all_auth_401:
             self._consec_auth_fails += 1
-            if self._consec_auth_fails >= 5:
+            if self._consec_auth_fails >= 6:
                 self._auth_dead = True
         return None, last_err
 
@@ -3314,20 +3352,19 @@ class ClassplusUnpaidExtractor:
 
             raw_url = str(content.get("url") or "").strip()
             thumb_url = str(content.get("thumbnailUrl") or "").strip()
+            chash = str(content.get("contentHashId") or "").strip()
             cands = reconstruct_cpwp_candidates(raw_url or thumb_url)
 
-            # Direct YouTube / Vimeo / already-playable direct video URL
             if cands and any(k in cands[0].lower() for k in ("youtu.be", "youtube.com", "vimeo.com")):
                 self.add_item(cur_folder, name, cands[0], "VIDEO")
                 continue
 
-            # Reconstructed .m3u8 / .mpd stream candidates -> sign & verify!
             if cands and any(c.split("?")[0].lower().endswith((".m3u8", ".mpd")) for c in cands):
                 self.diag["reconstructed_total"] += 1
                 self.unverified_folders[cur_folder].append({"title": name, "url": cands[0], "type": "VIDEO"})
 
-                async def _handle_m3u8(fp=cur_folder, t=name, clist=cands, raw_it=content):
-                    verified, note = await self.verify_reconstructed_m3u8(clist)
+                async def _handle_m3u8(fp=cur_folder, t=name, clist=cands, cid_h=chash, raw_it=content):
+                    verified, note = await self.verify_reconstructed_m3u8(clist, content_hash_id=cid_h)
                     if verified:
                         self.add_item(fp, t, verified, "VIDEO")
                     else:
@@ -4294,7 +4331,7 @@ async def start_cmd(client: Client, message: Message):
     ])
 
     await message.reply_text(
-        "**🤖 All-in-One Extractor v4.3 (CPWP Pro + Unpaid)**\n"
+        "**🤖 All-in-One Extractor v4.4 (Akamai CPWP Fix)**\n"
         f"Status: {auth_status}\n\n"
         "🔥 **Without Purchase Engines (NEW in v4.2):**\n"
         "• **Classplus Without Purchase (`/cpwp`):** OrgCode (`kogby` etc.) -> Store Hash -> Locked `thumbnailUrl` -> Playable `.m3u8`!\n"
@@ -4877,8 +4914,8 @@ async def send_extraction_exports(
 # ============================================================
 async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_msg: Optional[Message] = None, xray_only: bool = False):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.3** start ho raha hai...")
-    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.3")
+    status_msg = await bot.send_message(chat_id, "🤖 **All-in-One Auto-Engine v4.4** start ho raha hai...")
+    tracker = LiveTracker(user_id, status_msg, title="All-in-One Auto-Engine v4.4")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -4890,7 +4927,7 @@ async def run_universal_auto_flow(message: Message, user_id: int, initial_doc_ms
             if input_msg is None:
                 await safe_edit(
                     status_msg,
-                    "**🚀 Universal Auto-Detect v4.3 (Self-Healing + Live Telemetry)**\n\n"
+                    "**🚀 Universal Auto-Detect v4.4 (Self-Healing + Live Telemetry)**\n\n"
                     "Inme se koi bhi **1 cheez** seedha yahan bhejein:\n"
                     "1️⃣ **Play Store Share Link** (⚡ Sabse Fast — 3 sec HTTPS download, 0 hang!)\n"
                     "2️⃣ **Google Drive / Direct `.apk` Link** (⚡ Fast HTTPS download)\n"
@@ -5755,7 +5792,7 @@ async def continue_appx_pipeline(
 
 async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v4.3 start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "⏳ Appx Engine v4.4 start ho raha hai...")
     sem = asyncio.Semaphore(config.MAX_CONCURRENCY)
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=60, ssl=False)
@@ -5783,7 +5820,7 @@ async def run_appx_flow(message: Message, user_id: int, mode: str = "public"):
 # ============================================================
 async def run_direct_classplus_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟦 **Classplus Direct Engine v4.3** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟦 **Classplus Direct Engine v4.4** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -5847,7 +5884,7 @@ async def run_direct_classplus_flow(message: Message, user_id: int):
 
 async def run_pw_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟣 **Physics Wallah (PW) Engine v4.3** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟣 **Physics Wallah (PW) Engine v4.4** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -5922,7 +5959,7 @@ async def run_pw_flow(message: Message, user_id: int):
 
 async def run_cw_flow(message: Message, user_id: int):
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🟠 **Careerwill (CW) Engine v4.3** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🟠 **Careerwill (CW) Engine v4.4** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=50, ssl=False)
     try:
@@ -6435,9 +6472,9 @@ async def run_forward_flow(message: Message, user_id: int):
 # FLOW 5: CLASSPLUS WITHOUT PURCHASE (/cpwp) & PW WITHOUT PURCHASE (/pwwp)
 # ============================================================
 async def run_cpwp_flow(message: Message, user_id: int):
-    """Classplus Without Purchase v4.3 Pro (OrgCode / courses.store / on-app.in -> Dynamic Token -> 14-Pattern -> Zero-Blindness Debug)."""
+    """Classplus Without Purchase v4.4 Akamai-Fix (OrgCode / courses.store / on-app.in -> Dynamic Token -> 14-Pattern -> Zero-Blindness Debug)."""
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "📘 **Classplus Without Purchase (`/cpwp`) v4.3 Pro** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "📘 **Classplus Without Purchase (`/cpwp`) v4.4 Akamai-Fix** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=80, ssl=False)
 
@@ -6447,7 +6484,7 @@ async def run_cpwp_flow(message: Message, user_id: int):
                 chat_id,
                 user_id,
                 status_msg,
-                "**📘 Classplus Without Purchase (`/cpwp` v4.3 Pro)**\n\n"
+                "**📘 Classplus Without Purchase (`/cpwp` v4.4 Akamai-Fix)**\n\n"
                 "Inme se koi bhi **1 cheez** bhejein:\n"
                 "1️⃣ **ORG Code** (e.g. `kogby`)\n"
                 "2️⃣ **Direct Course Share Link** (e.g. `https://kogby.on-app.in/app/oc/906981/kogby`)\n"
@@ -6603,7 +6640,7 @@ async def run_cpwp_flow(message: Message, user_id: int):
             start_ts = time.time()
             await safe_edit(
                 status_msg,
-                f"🚀 **Extracting (CPWP v4.3 Pro):** `{batch_name}` (`ID:{batch_id}`)\n"
+                f"🚀 **Extracting (CPWP v4.4 Akamai-Fix):** `{batch_name}` (`ID:{batch_id}`)\n"
                 f"App: `{app_name}` (`{org_code}` • OrgID `{real_org_id or '?'}`)\n"
                 "14-Pattern Thumbnail-to-M3U8 + Dynamic Token signing chal rahi hai...",
             )
@@ -6612,7 +6649,7 @@ async def run_cpwp_flow(message: Message, user_id: int):
                 el = int(time.time() - start_ts)
                 await safe_edit(
                     status_msg,
-                    f"🚀 **CP Without Purchase v4.3:** `{batch_name}`\n"
+                    f"🚀 **CP Without Purchase v4.4:** `{batch_name}`\n"
                     f"• Stage: **{stage}** ({el}s)\n"
                     f"• 📁 Folders: `{st['folders']}` | 🎬 Verified: `{st['videos']}` | 📄 PDFs: `{st['pdfs']}`\n"
                     f"• ⚠️ Skipped/Locked: `{st['failed']}`\n\n_(Rokne ke liye `/cancel`)_",
@@ -6645,6 +6682,7 @@ async def run_cpwp_flow(message: Message, user_id: int):
                     "reconstructed_total": ext.diag["reconstructed_total"],
                     "sign_rejected": ext.diag["sign_rejected"],
                     "last_sign_error": ext.diag["last_sign_error"],
+                    "sign_trace": ext.diag["sign_trace"],
                     "sample_items": ext.diag["sample_items"],
                 }
                 dbg_path = f"cpwp_dbg_{user_id}_{int(time.time())}.json"
@@ -6720,7 +6758,7 @@ async def run_cpwp_flow(message: Message, user_id: int):
 async def run_pwwp_flow(message: Message, user_id: int):
     """Physics Wallah Without Purchase Flow (Any Free Account -> Search Any Batch -> Schedule-Details / Today's Class)."""
     chat_id = message.chat.id
-    status_msg = await bot.send_message(chat_id, "🚀 **PW Without Purchase (`/pwwp`) v4.3** start ho raha hai...")
+    status_msg = await bot.send_message(chat_id, "🚀 **PW Without Purchase (`/pwwp`) v4.4** start ho raha hai...")
     timeout = aiohttp.ClientTimeout(total=config.REQUEST_TIMEOUT)
     connector = aiohttp.TCPConnector(limit=80, ssl=False)
 
@@ -6934,7 +6972,7 @@ async def run_bot():
     threading.Thread(target=start_web_server, daemon=True).start()
     await bot.start()
     me = await bot.get_me()
-    logger.info(f"All-in-One Universal Extractor Bot v4.3 online as @{me.username} (ID: {me.id})")
+    logger.info(f"All-in-One Universal Extractor Bot v4.4 online as @{me.username} (ID: {me.id})")
     if config.APP_URL:
         asyncio.create_task(self_ping_loop())
     await asyncio.Event().wait()
