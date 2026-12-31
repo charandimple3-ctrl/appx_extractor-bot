@@ -9535,13 +9535,8 @@ async def run_github_hunter_flow(message: Message, user_id: int, topic_query: Op
                 ]
                 label = "Multi-Coaching Extractors"
             else:
-                raw_kws = [
-                    k.strip() for k in re.split(r"[
-,]+", pick)
-                    if k.strip() and k.strip() != "4"
-                ]
-                queries = [f"{k} -leech -uploader language:Python" for k in raw_kws[:12]]
-                label = f"Batch ({len(queries)} kw)" if len(queries) > 1 else (raw_kws[0] if raw_kws else pick.strip())
+                queries = [f"{pick.strip()} -leech -uploader language:Python"]
+                label = pick.strip()
         else:
             queries = [topic_query]
             label = topic_query
